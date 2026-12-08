@@ -1,0 +1,34 @@
+"""工具注册表。
+
+左侧菜单由这里生成。未实现的工具保留位置但置灰，作为工具箱的路线图。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    key: str
+    name: str
+    summary: str
+    ready: bool = False
+
+
+TOOLS: tuple[ToolSpec, ...] = (
+    ToolSpec("rename", "字幕文件批量重命名", "字幕目录 + 视频目录，配对后改成同名", ready=True),
+    ToolSpec("split", "多语言字幕批量拆分", "一个双语字幕拆成每种语言一份", ready=True),
+)
+
+SYSTEM_TOOLS: tuple[ToolSpec, ...] = (
+    ToolSpec("presets", "预设管理", "查看与编辑工具预设"),
+    ToolSpec("settings", "设置", "在线 AI 服务、默认目录、编码", ready=True),
+)
+
+
+def find(key: str) -> ToolSpec | None:
+    for spec in (*TOOLS, *SYSTEM_TOOLS):
+        if spec.key == key:
+            return spec
+    return None

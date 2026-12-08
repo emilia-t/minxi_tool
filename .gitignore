@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
+
+# 内置运行时（Python + PySide6），约 240MB，不入库
+runtime/

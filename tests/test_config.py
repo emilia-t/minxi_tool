@@ -1,0 +1,182 @@
+"""配置文件位置与日志目录的测试。
+
+用临时 APPDATA 隔离，绝不碰真实的 %APPDATA%\\minxi。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from minxi.core import config as config_mod
+from minxi.core import logfile
+
+
+class TempAppData(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.appdata = self.root / "appdata"
+        self.appdata.mkdir()
+        self.env = mock.patch.dict(os.environ, {"APPDATA": str(self.appdata)})
+        self.env.start()
+        os.environ.pop(config_mod.ENV_CONFIG, None)
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        logfile.set_dir(None)
+        self._tmp.cleanup()
+
+    def test_default_path(self) -> None:
+        self.assertEqual(config_mod.config_path(), self.appdata / "minxi" / "config.json")
+        self.assertEqual(config_mod.config_source()[0], "default")
+
+    def test_env_overrides_pointer(self) -> None:
+        ptr = config_mod.pointer_path()
+        ptr.parent.mkdir(parents=True, exist_ok=True)
+        ptr.write_text(str(self.root / "pointer.json"), encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {config_mod.ENV_CONFIG: str(self.root / "env.json")}):
+            self.assertEqual(config_mod.config_path(), self.root / "env.json")
+            self.assertEqual(config_mod.config_source()[0], "env")
+
+    def test_pointer_used_when_no_env(self) -> None:
+        ptr = config_mod.pointer_path()
+        ptr.parent.mkdir(parents=True, exist_ok=True)
+        target = self.root / "elsewhere.json"
+        ptr.write_text(str(target), encoding="utf-8")
+        self.assertEqual(config_mod.config_path(), target)
+        self.assertEqual(config_mod.config_source()[0], "pointer")
+
+
+class TestNormalizeTarget(unittest.TestCase):
+    def test_plain_absolute(self) -> None:
+        path, err = config_mod.normalize_target(r"D:\minxi\my.json")
+        self.assertEqual(err, "")
+        self.assertEqual(path, Path(r"D:\minxi\my.json"))
+
+    def test_missing_suffix_appended(self) -> None:
+        path, err = config_mod.normalize_target(r"D:\minxi\my")
+        self.assertEqual(err, "")
+        self.assertEqual(path.name, "my.json")
+
+    def test_directory_gets_default_name(self) -> None:
+        path, err = config_mod.normalize_target("D:\\minxi\\")
+        self.assertEqual(err, "")
+        self.assertEqual(path, Path(r"D:\minxi\config.json"))
+
+    def test_wrong_suffix_rejected(self) -> None:
+        _path, err = config_mod.normalize_target(r"D:\minxi\my.txt")
+        self.assertIn(".json", err)
+
+    def test_relative_rejected(self) -> None:
+        _path, err = config_mod.normalize_target("config.json")
+        self.assertIn("绝对路径", err)
+
+    def test_empty_rejected(self) -> None:
+        _path, err = config_mod.normalize_target("   ")
+        self.assertIn("不能为空", err)
+
+
+class TestRelocate(TempAppData):
+    def _target(self, name: str = "custom.json") -> Path:
+        return self.root / "cfg" / name
+
+    def test_move_then_back(self) -> None:
+        cfg = config_mod.Config()
+        cfg.llm_model = "m1"
+        target = self._target()
+
+        ok, message, old = config_mod.relocate(target, cfg)
+        self.assertTrue(ok, message)
+        self.assertEqual(old, config_mod.default_config_path())
+        self.assertEqual(config_mod.config_path(), target)
+        self.assertEqual(config_mod.config_source()[0], "pointer")
+
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        self.assertEqual(saved["llm_model"], "m1")
+
+        # 回到默认位置，指针文件必须消失
+        ok, message, _ = config_mod.relocate(config_mod.default_config_path(), cfg)
+        self.assertTrue(ok, message)
+        self.assertFalse(config_mod.pointer_path().exists())
+        self.assertEqual(config_mod.config_source()[0], "default")
+
+    def test_old_file_is_kept(self) -> None:
+        cfg = config_mod.Config()
+        old_path = config_mod.default_config_path()
+        old_path.parent.mkdir(parents=True, exist_ok=True)
+        old_path.write_text("{}", encoding="utf-8")
+
+        ok, message, reported = config_mod.relocate(self._target(), cfg)
+        self.assertTrue(ok, message)
+        self.assertEqual(reported, old_path)
+        self.assertTrue(old_path.exists(), "旧配置不应被删除")
+
+    def test_load_reads_new_location(self) -> None:
+        cfg = config_mod.Config()
+        cfg.llm_model = "moved-model"
+        target = self._target()
+
+        ok, message, _ = config_mod.relocate(target, cfg)
+        self.assertTrue(ok, message)
+
+        loaded = config_mod.Config.load()
+        self.assertEqual(loaded.llm_model, "moved-model")
+
+    def test_write_failure_is_reported(self) -> None:
+        cfg = config_mod.Config()
+        # 用一个文件当作目录，写入必然失败
+        blocker = self.root / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        ok, message, _ = config_mod.relocate(blocker / "sub" / "x.json", cfg)
+        self.assertFalse(ok)
+        self.assertTrue(message)
+
+
+class TestLogDir(TempAppData):
+    def test_default_dir(self) -> None:
+        self.assertEqual(logfile.log_dir(), self.appdata / "minxi" / "logs")
+        self.assertTrue(logfile.log_path().name.startswith("minxi-"))
+        self.assertTrue(logfile.log_path().suffix == ".log")
+
+    def test_write_creates_file(self) -> None:
+        target = self.root / "logs"
+        logfile.set_dir(target)
+        logfile.write("ok", "执行改名")
+        logfile.write("error", "失败了")
+
+        path = logfile.log_path()
+        self.assertTrue(path.is_file())
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("[OK  ] 执行改名", text)
+        self.assertIn("[ERR ] 失败了", text)
+
+    def test_write_never_raises(self) -> None:
+        blocker = self.root / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        logfile.set_dir(blocker / "logs")  # 目录其实是个文件，必然失败
+        logfile.write("info", "不该炸")  # 不抛异常即通过
+
+    def test_config_load_syncs_log_dir(self) -> None:
+        custom = self.root / "mylogs"
+        cfg = config_mod.Config(log_dir=str(custom))
+        cfg.save()
+
+        config_mod.Config.load()
+        self.assertEqual(logfile.log_dir(), custom)
+
+    def test_blank_log_dir_falls_back(self) -> None:
+        logfile.set_dir(self.root / "somewhere")
+        cfg = config_mod.Config(log_dir="")
+        cfg.save()
+        config_mod.Config.load()
+        self.assertEqual(logfile.log_dir(), self.appdata / "minxi" / "logs")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minxi-tool"
+version = "0.2.1"
+description = "个人日常工具箱：图形界面 + 命令行，字幕重命名与多语言字幕拆分"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.6"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+minxi = "minxi.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["minxi*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

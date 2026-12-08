@@ -1,0 +1,177 @@
+"""配置读写。
+
+配置文件默认落在 %APPDATA%\\minxi\\config.json，但允许搬到别处。
+
+「配置文件的路径」不能存在配置文件自己里面（鸡生蛋），所以用两个
+固定位置的间接层：
+
+1. 环境变量 ``MINXI_CONFIG`` —— 最高优先级，方便临时调试或便携部署；
+2. 指针文件 ``%APPDATA%\\minxi\\config.path`` —— 一行绝对路径，由设置页写入。
+
+两者都没有时才回落到默认路径。``app_dir()`` 始终是 %APPDATA%\\minxi，
+不随配置文件搬走，撤销日志因此不会因为换配置位置而失联。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+APP_NAME = "minxi"
+ENV_CONFIG = "MINXI_CONFIG"
+POINTER_NAME = "config.path"
+
+
+def app_dir() -> Path:
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return Path(base) / APP_NAME
+
+
+def default_config_path() -> Path:
+    return app_dir() / "config.json"
+
+
+def pointer_path() -> Path:
+    return app_dir() / POINTER_NAME
+
+
+def _expand(raw: str) -> Path:
+    return Path(os.path.expandvars(os.path.expanduser(raw)))
+
+
+def config_path() -> Path:
+    """当前生效的配置文件路径。"""
+    env = os.environ.get(ENV_CONFIG, "").strip()
+    if env:
+        return _expand(env)
+    try:
+        text = pointer_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    if text:
+        return _expand(text)
+    return default_config_path()
+
+
+def config_source() -> tuple[str, str]:
+    """返回 (来源, 说明)。界面用它解释为什么路径改不了。"""
+    env = os.environ.get(ENV_CONFIG, "").strip()
+    if env:
+        return "env", f"当前由环境变量 {ENV_CONFIG} 指定，界面无法修改。"
+    try:
+        if pointer_path().read_text(encoding="utf-8").strip():
+            return "pointer", ""
+    except OSError:
+        pass
+    return "default", ""
+
+
+@dataclass
+class Config:
+    last_dir: str = ""
+    exts: list[str] = field(default_factory=lambda: [".ass", ".srt", ".ssa", ".vtt"])
+    excludes: list[str] = field(default_factory=lambda: ["sample", "ncop", "nced"])
+    recursive: bool = False
+    default_template: str = "{title} S{season:02}E{episode:02} [{lang}]"
+    console_height: int = 130
+    video_exts: list[str] = field(
+        default_factory=lambda: [".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".mov"]
+    )
+    llm_base_url: str = "https://api.deepseek.com/v1"
+    llm_model: str = "deepseek-chat"
+    llm_api_key: str = ""
+    llm_max_items: int = 60
+    # 字幕预配工作台记住的两个目录
+    match_sub_dir: str = ""
+    match_video_dir: str = ""
+    match_recursive: bool = True
+    # 多语言字幕拆分记住的目录与切分方式
+    split_dir: str = ""
+    split_out_dir: str = ""
+    split_recursive: bool = True
+    split_mode: str = "auto"
+    # 运行日志输出目录；留空表示默认 %APPDATA%\minxi\logs
+    log_dir: str = ""
+
+    @classmethod
+    def load(cls) -> "Config":
+        path = config_path()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = cls()
+        else:
+            known = {f for f in cls.__dataclass_fields__}
+            cfg = cls(**{k: v for k, v in raw.items() if k in known})
+
+        # 日志目录随配置一起生效，CLI 与界面都不必各自记着设置它
+        from . import logfile
+
+        logfile.set_dir(cfg.log_dir)
+        return cfg
+
+    def save(self) -> None:
+        write_config(self, config_path())
+
+
+def dumps(cfg: Config) -> str:
+    return json.dumps(asdict(cfg), ensure_ascii=False, indent=2)
+
+
+def write_config(cfg: Config, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dumps(cfg), encoding="utf-8")
+
+
+# --------------------------------------------------------------- 配置文件迁移
+
+
+def normalize_target(raw: str) -> tuple[Path | None, str]:
+    """把用户输入的路径整理成可用的绝对路径，返回 (路径, 错误说明)。"""
+    text = raw.strip().strip('"').strip("'")
+    if not text:
+        return None, "路径不能为空。"
+
+    path = _expand(text)
+    if text.endswith(("\\", "/")):
+        # 用户给的是目录，补上默认文件名，而不是生成 "目录名.json"
+        path = path / "config.json"
+    elif path.suffix == "":
+        path = path.with_name(path.name + ".json")
+    if path.suffix.lower() != ".json":
+        return None, "配置文件名要以 .json 结尾。"
+    if not path.is_absolute():
+        return None, "请填写绝对路径，例如 D:\\minxi\\config.json。"
+    return path, ""
+
+
+def relocate(new_path: Path, cfg: Config) -> tuple[bool, str, Path]:
+    """把配置存到新位置并让下次启动生效。
+
+    返回 (是否成功, 说明, 旧配置文件路径)。旧文件不删除——万一新位置
+    写坏了用户还能从原处找回；界面上会把这个路径显示出来。
+    """
+    old_path = config_path()
+    target = new_path
+
+    try:
+        write_config(cfg, target)
+    except OSError as exc:
+        return False, f"写入失败：{exc}", old_path
+
+    try:
+        if target == default_config_path():
+            # 回到默认位置：指针文件必须删掉，否则还会指向别处
+            ptr = pointer_path()
+            if ptr.exists():
+                ptr.unlink()
+        else:
+            ptr = pointer_path()
+            ptr.parent.mkdir(parents=True, exist_ok=True)
+            ptr.write_text(str(target), encoding="utf-8")
+    except OSError as exc:
+        return False, f"配置已写入 {target}，但指针文件更新失败：{exc}", old_path
+
+    return True, "", old_path
