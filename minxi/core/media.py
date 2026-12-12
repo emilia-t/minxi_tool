@@ -12,20 +12,67 @@ from dataclasses import dataclass
 from pathlib import Path
 
 KIND_NORMAL = "normal"
+KIND_MOVIE = "movie"
+KIND_MINI = "mini"
+KIND_OVA = "ova"
 KIND_SP = "sp"
 KIND_NC = "nc"
-KIND_MINI = "mini"
 KIND_PV = "pv"
+KIND_CM = "cm"
 KIND_MENU = "menu"
+KIND_REMIX = "remix"
+KIND_MUSIC = "music"
+KIND_IV = "iv"
+KIND_DRAMA = "drama"
 
 KIND_LABELS = {
     KIND_NORMAL: "正片",
-    KIND_SP: "SP/OVA",
-    KIND_NC: "NC",
+    KIND_MOVIE: "剧场版",
     KIND_MINI: "迷你动画",
-    KIND_PV: "PV/预告",
+    KIND_OVA: "OVA",
+    KIND_SP: "SP",
+    KIND_NC: "NC",
+    KIND_PV: "预告/PV",
+    KIND_CM: "CM",
     KIND_MENU: "菜单",
+    KIND_REMIX: "Remix",
+    KIND_MUSIC: "音乐",
+    KIND_IV: "IV",
+    KIND_DRAMA: "Drama",
 }
+
+# 表格「集号」列的前缀：`OVA02`、`Menu01`、`IV01` 比裸的「02」更能说明这行是什么。
+# 正片留空，所以它仍然是「01、02、03」这套最熟的写法。
+KIND_TAGS = {
+    KIND_MOVIE: "剧场版",
+    KIND_MINI: "迷你",
+    KIND_OVA: "OVA",
+    KIND_SP: "SP",
+    KIND_NC: "NC",
+    KIND_PV: "PV",
+    KIND_CM: "CM",
+    KIND_MENU: "Menu",
+    KIND_REMIX: "Remix",
+    KIND_MUSIC: "Music",
+    KIND_IV: "IV",
+    KIND_DRAMA: "Drama",
+}
+
+# 配对视作一类的类型。OVA 与 SP 一直混着用：同一批资源，视频叫 OVA、
+# 字幕叫 SP 是常态，拆成两个类型后仍要能配上。
+_KIND_FAMILY = {KIND_OVA: "extra", KIND_SP: "extra"}
+
+# 这些类型和正片永远不是同一集，禁止「跨类型凑合」。
+# `CM01` 的 1 和正片第 1 集只是数字偶然相同；把它改名挂到第 1 集上纯属破坏。
+NO_CROSS_KIND = frozenset(
+    {KIND_NC, KIND_CM, KIND_MENU, KIND_MUSIC, KIND_IV, KIND_DRAMA, KIND_REMIX}
+)
+
+
+def kind_family(kind: str) -> str:
+    """该类型所属的「大类」。目前只有 OVA / SP 合成一类，其余各自独立。"""
+    return _KIND_FAMILY.get(kind, kind)
+
 
 LANG_LABELS = {"tc": "繁", "sc": "简", "jpn": "日", "eng": "英"}
 
@@ -36,8 +83,35 @@ LANG_ALIASES = {
     "eng": "eng", "en": "eng", "english": "eng",
 }
 
-_BRACKETS = re.compile(r"[\[\(（【][^\]\)）】]*[\]\)）】]")
 _GROUP_TAG = re.compile(r"[\[\(（【]([^\]\)）】]*)[\]\)）】]")
+
+_OPEN_BRACKETS = "[（(【"
+_CLOSE_BRACKETS = "]）)】"
+
+
+def _strip_brackets(text: str) -> str:
+    """去掉所有括号块，含嵌套的（`[Music01(All 4 You)]`）。
+
+    正则版在嵌套括号上会错位：`[ED_EP45(O.A. Ver.)]` 只吃到第一个 `)`，
+    剩下的 `)]` 会跑进标题里。按深度扫一遍最稳。
+    """
+    out: list[str] = []
+    depth = 0
+    for ch in text:
+        if ch in _OPEN_BRACKETS:
+            if depth == 0:
+                out.append(" ")
+            depth += 1
+        elif ch in _CLOSE_BRACKETS:
+            if depth:
+                depth -= 1
+                if depth == 0:
+                    out.append(" ")
+            # 落单的右括号（命名里常有多写的）直接丢掉
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
 
 # 集号既可以写阿拉伯数字，也可以写中文数字（第一集 / 第十二話）。
 _NUM_CHARS = r"0-9一二三四五六七八九十百零〇两"
@@ -50,18 +124,69 @@ _EP_RULES: tuple[tuple[re.Pattern[str], float, str], ...] = (
     (re.compile(r"\[(\d{1,4})(?:v\d)?\]"), 0.85, "[NN]"),
     (re.compile(r"\b(?:EP|EPISODE)\.?\s*(\d{1,4})\b", re.IGNORECASE), 0.80, "EPnn"),
     (re.compile(r"[-_]\s*(\d{1,3})(?:v\d)?\s*[-_]"), 0.65, "-NN-"),
+    # 「WEB予告 #01」「第 #12 話」这种写法：日系资源里很常见
+    (re.compile(r"#\s*(\d{1,3})\b"), 0.60, "#NN"),
+    # 「Show - 01 (BD 1280x720 AVC)」：集号后面直接跟括号，常见于 Seed-Raws 一类
+    (re.compile(r"[-_]\s*(\d{1,3})(?:v\d)?\s*(?=[\(\[（【]|$)"), 0.60, "- NN ("),
     (re.compile(r"(?:^|\s)(\d{1,3})(?:v\d)?\s*$"), 0.55, "尾部数字"),
 )
 
 _SEASON_EP = re.compile(r"\bS(\d{1,2})\s*E(\d{1,4})\b", re.IGNORECASE)
 
+# 类型标记的两种写法，认的顺序不一样：
+#
+#   ① `_TAG_RULES` —— **整块括号就是标记**：`[OVA]`、`[Menu1]`、`[IV01]`、`[TVCM2]`。
+#      精确，先认。短标记（IV / CM / SP / OP）只能走这条路，否则 `SPY×FAMILY`、
+#      `Symphogear IV` 这些作品名会被当成特典，连带把标题也吃掉。
+#   ② `_KIND_RULES` —— **全文搜索**：`劇場版 聲の形`、`Tari Tari OVA`、`WEB予告 #01`
+#      这类标记写在括号外面的情况。宽松，后认。
+#
+# 组里的第一个捕获组是「标记自带的编号」：`[IV01]` → 1、`[Menu1]` → 1。它比
+# 另开一条集号规则更可靠——`[SP01]` 里那个 01 显然就是 SP 的第 1 集。
+_TAG_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # NC 片头 / 片尾：[NC]、[NCOP]、[NCOP1]、[NCED2]
+    (re.compile(r"^nc(?:op|ed)?\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_NC),
+    # 迷你动画：[Mini Anime]、[迷你]
+    (re.compile(r"^(?:mini(?:\s*anime)?|迷你|ちび)\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_MINI),
+    # BD 菜单：[menu]、[Menu1]、[Menu-A]（菜单按 A/B 分碟时是字母，不是集号）
+    (re.compile(r"^menu(?:[\s_-]?[a-z])?\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_MENU),
+    # PV / 予告：[PV]、[PV1]、[WEB予告]、[Trailer]
+    (re.compile(r"^(?:pv|web\s*pv|(?:web)?(?:予告|預告|预告)|trailer|teaser)\s*(\d{0,3})(?!\s*[0-9A-Za-z])",
+                re.IGNORECASE), KIND_PV),
+    # CM：[CM]、[TVCM1]、[CM2]、[CM Collection 01]（宣传广告，通常 15~30 秒）
+    (re.compile(r"^(?:tv|web)?cm(?:\s*collections?)?\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_CM),
+    # OVA / OAD：[OVA]、[OVA02]、[OAD]
+    (re.compile(r"^(?:ova|oad)\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_OVA),
+    # SP / 特典：[SP]、[SP01]、[Special]、[特典映像]、[番外篇]
+    (re.compile(r"^(?:sp|special|特典|番外[篇编]?)\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_SP),
+    # 剧场版整块独占一格才认：`[劇場版]`、`[MOVIE]`、`[The Movie]`
+    (re.compile(r"^(?:劇場版|剧场版|movie|the\s*movie)$", re.IGNORECASE), KIND_MOVIE),
+    # Remix（重新剪辑版）：[Remix]
+    (re.compile(r"^re-?\s*mix\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_REMIX),
+    # 音乐短片 / 主题歌影像：[Music]、[Music01(曲名)]、[OP1]、[ED2]、[MV]
+    (re.compile(r"^(?:music|mv|op|ed)\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_MUSIC),
+    # 采访（真人特典）：[IV]、[IV01]、[Interview]
+    (re.compile(r"^(?:iv|interview)\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_IV),
+    # 广播剧：[Drama]、[Drama01]、[Drama CD]
+    (re.compile(r"^drama(?:\s*(?:cd|disc))?\s*(\d{0,3})(?!\s*[0-9A-Za-z])", re.IGNORECASE), KIND_DRAMA),
+)
+
+# 全文兜底。顺序即优先级：菜单/预告/CM 这类「片子里的东西」要先于它们所属的作品类型。
 _KIND_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"nco?p|nced|\bNC\b", re.IGNORECASE), KIND_NC),
     (re.compile(r"迷你|mini\s*anime|\bmini\b|ちび", re.IGNORECASE), KIND_MINI),
-    (re.compile(r"\bSP\d*\b|special|番外|特典|\bOVA\b|\bOAD\b", re.IGNORECASE), KIND_SP),
-    (re.compile(r"\bPV\d*\b|trailer|preview|预告|\bCM\b", re.IGNORECASE), KIND_PV),
-    (re.compile(r"\bmenu\b", re.IGNORECASE), KIND_MENU),
+    (re.compile(r"\bmenu\s*\d*\b", re.IGNORECASE), KIND_MENU),
+    (re.compile(r"\bPV\d*\b|trailer|teaser|preview|予告|預告|预告", re.IGNORECASE), KIND_PV),
+    (re.compile(r"\b(?:TV|WEB)?CM\d*\b", re.IGNORECASE), KIND_CM),
+    (re.compile(r"\b(?:OVA|OAD)\b", re.IGNORECASE), KIND_OVA),
+    (re.compile(r"\bSP\d*\b|special|番外|特典", re.IGNORECASE), KIND_SP),
+    (re.compile(r"劇場版|剧场版|\bthe\s+movie\b|\bmovie\b", re.IGNORECASE), KIND_MOVIE),
+    (re.compile(r"\bre-?\s?mix\b", re.IGNORECASE), KIND_REMIX),
+    (re.compile(r"\bmusic\b", re.IGNORECASE), KIND_MUSIC),
+    (re.compile(r"\bIV\d{1,3}\b"), KIND_IV),          # 必须带编号，别抢「Season IV」
+    (re.compile(r"\b(?:audio\s+)?drama\b", re.IGNORECASE), KIND_DRAMA),
 )
+
 
 # 判断同名块里哪些是「技术标签」，不算作品名
 _NOISE_TAG = re.compile(
@@ -75,6 +200,13 @@ _NOISE_TAG = re.compile(
 # 典型：[01-12TV全集+SP] —— 若照字面识别，24 个正片字幕会被整批误判成 SP。
 _SCOPE_TAG = re.compile(
     r"\d{1,3}\s*[-~～]\s*\d{1,3}|全集|合集|全\s*\d+\s*[话話集]|\+\s*(?:SP|OVA|NC|特典)",
+    re.IGNORECASE,
+)
+
+# 括号外面也会写发行范围：`[Seed-Raws] Steins;Gate - TV+SP+MOVIE [BD]`。
+# 这类目录名一旦参与判定，整部正片都会被算成 SP，所以先抹掉。
+_SCOPE_COMBO = re.compile(
+    r"(?:\b(?:TV|WEB)\b\s*)?(?:\+\s*(?:SP|OVA|OAD|NC|MOVIE|CM|PV|特典))+",
     re.IGNORECASE,
 )
 
@@ -121,12 +253,12 @@ def strip_container_prefix(name: str) -> str:
 
 
 def _kind_evidence(name: str) -> str:
-    """抹掉「发行范围」方块后的文本，供类型判定使用。"""
+    """抹掉「发行范围」标记后的文本，供类型判定使用。"""
 
     def repl(match: re.Match[str]) -> str:
         return " " if _SCOPE_TAG.search(match.group(1)) else match.group(0)
 
-    return _GROUP_TAG.sub(repl, name)
+    return _SCOPE_COMBO.sub(" ", _GROUP_TAG.sub(repl, name))
 
 
 @dataclass(frozen=True)
@@ -143,6 +275,11 @@ class MediaInfo:
     @property
     def kind_label(self) -> str:
         return KIND_LABELS.get(self.kind, self.kind)
+
+    @property
+    def kind_tag(self) -> str:
+        """集号列的前缀，正片为空。"""
+        return KIND_TAGS.get(self.kind, "")
 
     @property
     def is_episode(self) -> bool:
@@ -164,11 +301,39 @@ def _bracket_tags(name: str) -> list[str]:
     return [m.group(1).strip() for m in _GROUP_TAG.finditer(name)]
 
 
-def _kind_of_text(text: str) -> str:
+def _kind_from_tags(tags: list[str]) -> tuple[str, int | None] | None:
+    """整块括号里认类型。按规则优先级遍历，所以 `[MOVIE][SP01]` 判成 SP 而不是剧场版。"""
+    for pattern, kind in _TAG_RULES:
+        for tag in tags:
+            match = pattern.match(tag)
+            if not match:
+                continue
+            digits = match.group(1) if pattern.groups else ""
+            return kind, int(digits) if digits else None
+    return None
+
+
+def _kind_of_text(text: str) -> tuple[str, int | None]:
+    """这段文字里的类型标记，附带标记自带的编号（`[IV01]` → 1）。"""
+    evidence = _kind_evidence(text)
+    hit = _kind_from_tags(_bracket_tags(evidence))
+    if hit is not None:
+        return hit
     for pattern, kind in _KIND_RULES:
-        if pattern.search(_kind_evidence(text)):
-            return kind
-    return KIND_NORMAL
+        if pattern.search(evidence):
+            return kind, None
+    return KIND_NORMAL, None
+
+
+def _detect(path: Path, name: str | None = None) -> tuple[str, int | None]:
+    kind, episode = _kind_of_text(name or path.name)
+    if kind != KIND_NORMAL:
+        return kind, episode
+    for parent in list(path.parents)[:2]:
+        kind, episode = _kind_of_text(parent.name)
+        if kind != KIND_NORMAL:
+            return kind, episode
+    return KIND_NORMAL, None
 
 
 def detect_kind(path: Path, name: str | None = None) -> str:
@@ -177,14 +342,7 @@ def detect_kind(path: Path, name: str | None = None) -> str:
     name 可传入已剥掉容器前缀的文件名；仍会先抹掉「发行范围」块，
     避免 [01-12TV全集+SP] 把整批正片判成 SP。
     """
-    kind = _kind_of_text(name or path.name)
-    if kind != KIND_NORMAL:
-        return kind
-    for parent in list(path.parents)[:2]:
-        kind = _kind_of_text(parent.name)
-        if kind != KIND_NORMAL:
-            return kind
-    return KIND_NORMAL
+    return _detect(path, name)[0]
 
 
 def detect_lang(path: Path) -> str | None:
@@ -226,18 +384,30 @@ _SEASON_ONLY = re.compile(
 # 单独占一块的集号，如「第十二話」「01」，不是作品名
 _EP_ONLY = re.compile(rf"^(?:第\s*[{_NUM_CHARS}]{{1,4}}\s*[話话集幕回]|\d{{1,4}}(?:v\d)?)$")
 
+# 标题里夹带的类型词：`劇場版 聲の形`、`冴えない彼女の育てかた WEB予告`、`Tari Tari OVA`。
+# 这些词说明「这是什么内容」，但后面的名字仍然是作品名，所以去掉词、留下名字，
+# 不能像纯类型块那样整块丢掉。
+_KIND_WORD = re.compile(
+    r"(?<![0-9A-Za-z])(?:"
+    r"nc(?:op|ed)?|mini\s*anime|mini|menu|web\s*pv|pv|(?:web)?(?:予告|預告|预告)|"
+    r"trailer|teaser|(?:tv|web)?cm(?:\s*collections?)?|ova|oad|special|特典|番外[篇编]?|"
+    r"劇場版|剧场版|the\s*movie|movie|re-?\s?mix|music|interview|drama|迷你|ちび"
+    r")\s*\d{0,3}(?!\s*[0-9A-Za-z])",
+    re.IGNORECASE,
+)
+
 # 字母或 CJK；纯数字、纯符号不算作品名
 _LETTER = re.compile(r"[^\W\d_]", re.UNICODE)
 
 
-def _title_like(text: str) -> bool:
+def _title_like(text: str, *, tag: bool = False) -> bool:
     text = text.strip().strip("[]()（）【】-_ ").strip()
     if len(text) < 2 or text.isdigit():
         return False
     if _NOISE_TAG.match(text) or _SEASON_ONLY.match(text) or _EP_ONLY.match(text):
         return False
-    # [Mini Anime]、[SP]、[NCOP] 这类是类型标记，不是作品名
-    if _kind_of_text(text) != KIND_NORMAL:
+    # 整块就是类型标记（[Mini Anime]、[SP]、[NCOP]）时不是作品名
+    if tag and _kind_from_tags([text]) is not None:
         return False
     return bool(_LETTER.search(text))
 
@@ -250,9 +420,11 @@ def guess_title(stem: str) -> str:
     而 `[组] 作品名 第01話(参数)` 这种无括号写法，正文天然在最后。
     这样既不会把 `[SOSG]` 当标题，也不会把 `[Snow-Raws]` 当标题。
     """
-    parts = [tag for tag in _bracket_tags(stem) if _title_like(tag)]
+    parts = [tag for tag in _bracket_tags(stem) if _title_like(tag, tag=True)]
 
-    stripped = _BRACKETS.sub(" ", stem)
+    stripped = _strip_brackets(stem)
+    stripped = _KIND_WORD.sub(" ", stripped)  # 劇場版 / WEB予告 / OVA 这类词不进标题
+    stripped = re.sub(r"#\s*\d{1,3}\b", " ", stripped)  # 「WEB予告 #01」的编号
     stripped = re.sub(rf"第\s*[{_NUM_CHARS}]{{1,4}}\s*[話话集幕回]", " ", stripped)
     stripped = re.sub(r"[Ss]\d{1,2}[Ee]\d{1,4}", " ", stripped)
     stripped = re.sub(r"\s+", " ", stripped).strip(" -_.")
@@ -274,11 +446,20 @@ def parse(path: Path) -> MediaInfo:
     inner = strip_container_prefix(stem)
 
     episode, season, score, source = extract_episode(inner)
+
+    kind, tag_episode = _detect(path, inner)
+    if kind == KIND_MOVIE and episode is not None and 1900 <= episode <= 2100:
+        # `[2017]` 这种数字多半是年份，不是集号——剧场版本身也没有集号
+        episode, score, source = None, 0.0, "未命中"
+    if episode is None and tag_episode is not None:
+        # [OVA02] / [Menu1] / [IV01]：类型标记自带的编号就是集号
+        episode, score, source = tag_episode, 0.70, "类型标记编号"
+
     return MediaInfo(
         path=path,
         episode=episode,
         season=season,
-        kind=detect_kind(path, inner),
+        kind=kind,
         lang=detect_lang(path),
         title=guess_title(inner),
         confidence=score,

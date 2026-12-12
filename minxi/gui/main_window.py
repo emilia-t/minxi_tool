@@ -31,6 +31,7 @@ from .console import ConsoleWidget
 from .rename_view import RenameView
 from .settings_view import SettingsView
 from .split_view import SplitView
+from .subcheck_view import SubcheckView
 
 
 class RailWidget(QListWidget):
@@ -111,11 +112,13 @@ class MainWindow(QMainWindow):
         self.rename_view = RenameView(self.console, self.cfg, self)
         self.rename_view.settings_requested.connect(self._open_settings)
         self.split_view = SplitView(self.console, self.cfg, self)
+        self.subcheck_view = SubcheckView(self.console, self.cfg, self)
         self.settings_view = SettingsView(self.cfg, self.console, self)
 
         self.stack = QStackedWidget(self)
         self.stack.addWidget(self.rename_view)
         self.stack.addWidget(self.split_view)
+        self.stack.addWidget(self.subcheck_view)
         self.stack.addWidget(self.settings_view)
         self.stack.setCurrentWidget(self.rename_view)
 
@@ -154,6 +157,10 @@ class MainWindow(QMainWindow):
         if key == "split":
             self.stack.setCurrentWidget(self.split_view)
             self.statusBar().showMessage("多语言字幕批量拆分")
+            return
+        if key == "subcheck":
+            self.stack.setCurrentWidget(self.subcheck_view)
+            self.statusBar().showMessage("MKV剧集字幕检查")
             return
         if key == "settings":
             self.settings_view.reload()
@@ -209,6 +216,8 @@ QPlainTextEdit#console { background: palette(base); }
 QSplitter::handle:vertical { height: 1px; background: palette(mid); }
 QTableWidget#plan { border: none; }
 QTableWidget#plan::item { padding: 0px 6px; }
+QTreeWidget#plan { border: none; }
+QTreeWidget#plan::item { padding: 0px 4px; }
 QHeaderView::section {
     background: palette(window);
     border: none;

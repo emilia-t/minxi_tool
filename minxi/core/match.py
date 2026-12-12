@@ -107,6 +107,12 @@ def match(
             continue
 
         same_kind = [v for v in candidates if v.kind == info.kind]
+        if not same_kind:
+            # OVA 与 SP 是同一类东西，只是各家写法不同：视频叫 [OVA]、字幕叫 [SP01]
+            # 很常见。同类型优先，退一步再按大类配，免得拆细类型后反而配不上。
+            family = media.kind_family(info.kind)
+            if family != info.kind:
+                same_kind = [v for v in candidates if media.kind_family(v.kind) == family]
         chosen: media.MediaInfo | None = None
         reason = ""
         score = 1.0
@@ -117,6 +123,12 @@ def match(
         elif policy == "strict":
             result.unmatched.append(
                 (info.path, f"类型不同：字幕是{info.kind_label}，视频里没有同类型第 {info.episode:02d} 集")
+            )
+            continue
+        elif info.kind in media.NO_CROSS_KIND:
+            # CM01 的 1 和正片第 1 集只是数字撞了，不是同一集
+            result.unmatched.append(
+                (info.path, f"{info.kind_label} 与正片不是同一套编号，不做跨类型配对")
             )
             continue
         else:

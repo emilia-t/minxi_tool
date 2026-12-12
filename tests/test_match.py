@@ -54,6 +54,30 @@ class TestParse(unittest.TestCase):
         self.assertEqual(media.detect_lang(Path("a.sc.ass")), "sc")
         self.assertIsNone(media.detect_lang(Path("a.ass")))
 
+    def test_ova_and_sp_pair_up(self) -> None:
+        """视频叫 [OVA]、字幕叫 [SP01] 是常态：拆细类型后不能反而配不上。"""
+        video = Path("[Group][Show][OVA01][BD].mkv")
+        sub = Path("[Group][Show][SP01][BD].tc.ass")
+        result = match.match([sub], [video], policy="strict")
+        self.assertEqual(len(result.pairs), 1, result.unmatched)
+        self.assertEqual(result.pairs[0].video.kind, media.KIND_OVA)
+        self.assertEqual(result.pairs[0].sub.kind, media.KIND_SP)
+
+    def test_cm_subtitle_does_not_steal_main_episode(self) -> None:
+        video = Path("[Group][Show][01][BD].mkv")
+        sub = Path("[Group][Show][CM01][BD].ass")
+        result = match.match([sub], [video], policy="strict")
+        self.assertEqual(result.pairs, [], "CM01 不该配到正片第 1 集")
+
+    def test_cm_also_blocked_under_auto(self) -> None:
+        """auto 策略会跨类型凑合，但 CM / 菜单这类不该跟着凑。"""
+        video = Path("[Group][Show][01][BD].mkv")
+        sub = Path("[Group][Show][CM01][BD].ass")
+        menu = Path("[Group][Show][Menu01][BD].ass")
+        result = match.match([sub, menu], [video], policy="auto")
+        self.assertEqual(result.pairs, [])
+        self.assertEqual(len(result.unmatched), 2)
+
 
 class TestMatch(unittest.TestCase):
     def setUp(self) -> None:

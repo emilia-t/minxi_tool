@@ -15,6 +15,7 @@ from typing import Callable
 from .. import __version__
 from ..core import config as config_mod
 from ..core import execute, fs, journal as journal_mod, lang, llm, logfile, pipeline, split
+from ..core import subcheck
 from . import output
 
 OutFn = Callable[[str, str], None]
@@ -121,6 +122,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_split.add_argument("--yes", action="store_true", help="确认写盘（不给则只预演）")
     run_split.add_argument("--json", action="store_true", help="输出 JSON")
+
+    # ---------------------------------------------------------- 剧集字幕检查
+
+    check = sub.add_parser("subcheck", help="MKV 剧集字幕检查：每个视频有没有字幕")
+    csub = check.add_subparsers(dest="verb", metavar="<动作>")
+
+    scan_check = csub.add_parser("scan", help="扫描目录并列表统计内嵌/外挂字幕")
+    scan_check.add_argument("path", nargs="?", default=".", help="视频所在目录，默认当前目录")
+    scan_check.add_argument("-r", "--recursive", action="store_true", help="递归子目录")
+    scan_check.add_argument(
+        "--ext", default=None, help=f"视频扩展名，默认 {','.join(subcheck.VIDEO_EXTS)}"
+    )
+    scan_check.add_argument(
+        "--sub-ext", dest="sub_ext", default=None,
+        help=f"外挂字幕扩展名，默认 {','.join(e.lstrip('.') for e in subcheck.EXTERNAL_EXTS)}",
+    )
+    scan_check.add_argument(
+        "--no-embedded", dest="no_embedded", action="store_true", help="不解析容器内嵌字幕轨"
+    )
+    scan_check.add_argument(
+        "--no-external", dest="no_external", action="store_true", help="不查找外挂字幕"
+    )
+    scan_check.add_argument("--csv", default=None, help="把结果写成 CSV（UTF-8 BOM，Excel 直接开）")
+    scan_check.add_argument("--json", action="store_true", help="输出 JSON")
 
     return parser
 
@@ -557,6 +582,132 @@ def _cmd_split_run(args: argparse.Namespace, out: OutFn) -> int:
     return EXIT_OK if written.written else EXIT_FAILED
 
 
+def _cmd_subcheck_scan(args: argparse.Namespace, out: OutFn) -> int:
+    video_exts = fs.normalize_exts(args.ext or subcheck.VIDEO_EXTS)
+    sub_exts = fs.normalize_exts(args.sub_ext or subcheck.EXTERNAL_EXTS)
+
+    report = subcheck.scan(
+        args.path,
+        recursive=args.recursive,
+        video_exts=video_exts,
+        sub_exts=sub_exts,
+        check_embedded=not args.no_embedded,
+        check_external=not args.no_external,
+    )
+
+    if args.json:
+        output.emit_json(
+            {
+                "root": str(report.root),
+                "video_exts": list(report.video_exts),
+                "recursive": report.recursive,
+                "embedded_checked": report.embedded_checked,
+                "external_checked": report.external_checked,
+                "summary": {
+                    "groups": len(report.groups),
+                    "videos": report.total,
+                    "with_subtitle": report.with_subtitle,
+                    "without_subtitle": len(report.without_subtitle),
+                    "embedded": report.embedded_count,
+                    "external": report.external_count,
+                    "loose": report.loose_count,
+                },
+                "groups": [
+                    {
+                        "title": group.title,
+                        "parent": str(group.parent),
+                        "episodes": [
+                            {
+                                "video": str(entry.video),
+                                "episode": entry.parsed.episode,
+                                "season": entry.parsed.season,
+                                "kind": entry.parsed.kind,
+                                "episode_label": entry.episode_label,
+                                "status": entry.status,
+                                "ok": entry.ok,
+                                "embedded": [
+                                    {
+                                        "number": track.number,
+                                        "codec": track.codec,
+                                        "format": track.codec_label,
+                                        "language": track.language,
+                                        "lang_label": track.lang_label,
+                                        "name": track.name,
+                                        "forced": track.forced,
+                                    }
+                                    for track in entry.embedded
+                                ],
+                                "external": [str(sub.path) for sub in entry.external],
+                                "loose": [str(sub.path) for sub in entry.loose],
+                                "error": entry.info.error if entry.info else "",
+                            }
+                            for entry in group.episodes
+                        ],
+                    }
+                    for group in report.groups
+                ],
+                "skipped": [{"path": str(p), "reason": r} for p, r in report.skipped],
+            },
+            out,
+        )
+        return EXIT_OK if report.total else EXIT_FAILED
+
+    if report.missing_root:
+        out(f"目录不存在：{report.root}", "error")
+        return EXIT_FAILED
+
+    out(f"目录    {report.root}", "info")
+    out(f"视频    {' '.join(video_exts)}{'' if report.recursive else '（不含子目录）'}", "info")
+    checked = []
+    if report.embedded_checked:
+        checked.append("内嵌")
+    if report.external_checked:
+        checked.append("外挂")
+    out(f"检查    {' + '.join(checked) if checked else '未检查任何来源'}", "info")
+    out("", "info")
+
+    if not report.total:
+        out(f"目录里没有 {', '.join(video_exts)} 文件", "error")
+        evidence = pipeline.subdir_evidence(report.root, video_exts[0])
+        if evidence:
+            out(f"{evidence}，加 -r 递归扫描", "warn")
+        return EXIT_FAILED
+
+    for group in report.groups:
+        out(f"■ {group.header_text()}", "warn" if group.missing else "ok")
+        out(f"  {group.parent}", "info")
+        rows = [
+            (
+                entry.episode_label,
+                _clip(entry.video.name, 56),
+                entry.embedded_text,
+                entry.external_text,
+                entry.status,
+            )
+            for entry in group.episodes
+        ]
+        output.table(("集号", "视频文件", "内嵌字幕", "外挂字幕", "结论"), rows, out)
+        out("", "info")
+
+    out(report.summary(), "ok" if not report.without_subtitle else "warn")
+
+    for entry in report.without_subtitle[:10]:
+        detail = entry.info.error if entry.info is not None and entry.info.error else entry.status
+        out(f"  无字幕：{entry.episode_label} {_clip(entry.video.name, 60)}（{detail}）", "warn")
+    if len(report.without_subtitle) > 10:
+        out(f"  ... 其余 {len(report.without_subtitle) - 10} 个见上表", "info")
+
+    if args.csv:
+        try:
+            target = subcheck.write_csv(report, args.csv)
+        except OSError as exc:
+            out(f"CSV 写入失败：{exc}", "error")
+            return EXIT_FAILED
+        out(f"CSV 已写入 {target}", "ok")
+
+    return EXIT_OK
+
+
 def lang_name(code: str) -> str:
     return lang.label(code)
 
@@ -618,6 +769,13 @@ def run(argv: list[str], out: OutFn | None = None) -> int:
         if verb == "run":
             return _cmd_split_run(args, out)
         parser.parse_args(["split", "--help"])
+        return EXIT_USAGE
+
+    if args.command == "subcheck":
+        verb = getattr(args, "verb", None)
+        if verb == "scan":
+            return _cmd_subcheck_scan(args, out)
+        parser.parse_args(["subcheck", "--help"])
         return EXIT_USAGE
 
     parser.print_help()

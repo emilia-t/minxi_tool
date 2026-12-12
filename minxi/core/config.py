@@ -92,6 +92,11 @@ class Config:
     split_out_dir: str = ""
     split_recursive: bool = True
     split_mode: str = "auto"
+    # MKV 剧集字幕检查记住的目录与检查范围
+    subcheck_dir: str = ""
+    subcheck_recursive: bool = True
+    subcheck_embedded: bool = True
+    subcheck_external: bool = True
     # 运行日志输出目录；留空表示默认 %APPDATA%\minxi\logs
     log_dir: str = ""
 
