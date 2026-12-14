@@ -32,8 +32,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import config as config_mod
-from ..core import fs, subcheck
+from ..core import fs, subcheck, subsearch
 from .console import ConsoleWidget
+from .subsearch_dialog import open_dialog
 from .task import Task
 
 COLOR_OK = QColor(46, 140, 87)
@@ -120,6 +121,13 @@ class SubcheckView(QWidget):
         self.collapse_btn.setEnabled(False)
         self.collapse_btn.clicked.connect(self._toggle_collapse_all)
 
+        self.search_btn = QPushButton("在线搜字幕", self)
+        self.search_btn.setToolTip(
+            "按选中作品名去伪射手 / 动漫花园找字幕；缺的集会按集号配到视频旁边"
+        )
+        self.search_btn.setEnabled(False)
+        self.search_btn.clicked.connect(self.search_online)
+
         self.csv_btn = QPushButton("导出 CSV", self)
         self.csv_btn.setEnabled(False)
         self.csv_btn.clicked.connect(self.export_csv)
@@ -148,6 +156,7 @@ class SubcheckView(QWidget):
         view_bar.addWidget(self.only_missing)
         view_bar.addWidget(self.collapse_btn)
         view_bar.addStretch(1)
+        view_bar.addWidget(self.search_btn)
         view_bar.addWidget(self.open_selected_btn)
         view_bar.addWidget(self.csv_btn)
         view_bar.addWidget(self.open_btn)
@@ -156,6 +165,7 @@ class SubcheckView(QWidget):
             "扫一遍目录，按作品分组列出每个视频的内嵌字幕轨与外挂字幕文件。"
             "点作品左边的三角可以收起整部番；点表头可以换排序——"
             "点「结论」一次，没字幕的排最前面。"
+            "选中一行或整部作品后点「在线搜字幕」，可以去伪射手 / 动漫花园找字幕并补进来。"
             "「硬字幕」（压在画面里的那种）在容器里没有痕迹，这里不去猜。",
             self,
         )
@@ -381,8 +391,44 @@ class SubcheckView(QWidget):
         video = item.data(1, Qt.UserRole)
         return Path(str(video)) if video else None
 
+    def _selected_entry(self) -> subcheck.EpisodeCheck | None:
+        """当前选中行对应的检查结果。选中作品行时返回 None。"""
+        video = self._selected_video()
+        report = self._report
+        if video is None or report is None:
+            return None
+        for entry in report.entries:
+            if entry.video == video:
+                return entry
+        return None
+
+    def _selected_group(self) -> subcheck.EpisodeGroup | None:
+        """选中某一集就返回它所属的作品，选中作品行就返回该作品。"""
+        report = self._report
+        if report is None:
+            return None
+        entry = self._selected_entry()
+        if entry is not None:
+            for group in report.groups:
+                if any(item is entry for item in group.episodes):
+                    return group
+            return None
+        item = self.tree.currentItem()
+        if item is None:
+            return None
+        key = item.data(0, Qt.UserRole)
+        if not key:
+            return None
+        for group in report.groups:
+            if self._group_key(group) == str(key):
+                return group
+        return None
+
     def _update_open_selected(self) -> None:
         self.open_selected_btn.setEnabled(not self._busy and self._selected_video() is not None)
+        self.search_btn.setEnabled(
+            not self._busy and self._selected_group() is not None
+        )
 
     def open_selected(self) -> None:
         video = self._selected_video()
@@ -400,6 +446,36 @@ class SubcheckView(QWidget):
             self.console.write(f"打不开目录：{folder}", "error")
             return
         self.console.write(f"已打开 {folder}", "info")
+
+    # -------------------------------------------------------------- 在线搜字幕
+
+    def search_online(self) -> None:
+        """按选中作品去网上找字幕。缺哪几集，补齐后表格会自己刷新出来。"""
+        if self._busy:
+            return
+        group = self._selected_group()
+        if group is None:
+            self.console.write("先在表格里选中一集（或一部作品），再点「在线搜字幕」。", "warn")
+            return
+
+        entry = self._selected_entry()
+        # 标题里偶尔还带着集号（`番名 - 01`），带着它去搜只能搜到那一集
+        raw = (entry.parsed.title if entry is not None else "") or group.title
+        title = subsearch.clean_query(raw)
+        videos = [item.video for item in group.episodes]
+        self.console.write(f"在线搜字幕：{title}（{len(videos)} 集）", "cmd")
+        open_dialog(
+            self,
+            title,
+            videos,
+            self.console,
+            self.cfg,
+            self._on_subtitles_added,
+        )
+
+    def _on_subtitles_added(self) -> None:
+        self.console.write("字幕已写入视频目录，重新检查一遍…", "info")
+        self.scan_all()
 
     def _open_item(self, item: QTreeWidgetItem, _column: int) -> None:
         video = item.data(1, Qt.UserRole)

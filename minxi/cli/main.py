@@ -10,12 +10,15 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import sys
+from pathlib import Path
 from typing import Callable
 
 from .. import __version__
 from ..core import config as config_mod
+from ..core import airename
 from ..core import execute, fs, journal as journal_mod, lang, llm, logfile, pipeline, split
 from ..core import subcheck
+from ..core import subsearch
 from . import output
 
 OutFn = Callable[[str, str], None]
@@ -83,6 +86,37 @@ def build_parser() -> argparse.ArgumentParser:
 
     rsub.add_parser("journal", help="列出执行记录")
 
+    # ---------------------------------------------------------- AI 批量改名
+
+    ainame = sub.add_parser("ainame", help="按一句需求让在线 AI 给文件改名字")
+    asub = ainame.add_subparsers(dest="verb", metavar="<动作>")
+
+    def _ainame_common(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument(
+            "paths", nargs="+", help="文件或目录；目录会展开成里面的文件（含子目录）"
+        )
+        parser.add_argument(
+            "--need", required=True,
+            help=f"改名需求，最多 {airename.MAX_NEED_LEN} 字，例如：把「某番」加到集号前",
+        )
+        parser.add_argument(
+            "--no-recursive", dest="no_recursive", action="store_true",
+            help="目录只取第一层，不进子目录",
+        )
+        parser.add_argument(
+            "--ext", default=None,
+            help="只处理这些扩展名，逗号分隔，例如 ass,mkv；none 表示无后缀。默认全部",
+        )
+        parser.add_argument("--no-cache", action="store_true", help="忽略模型结果缓存")
+        parser.add_argument("--json", action="store_true", help="输出 JSON")
+
+    plan_ai = asub.add_parser("plan", help="请在线模型给出改名方案（不动硬盘）")
+    _ainame_common(plan_ai)
+
+    run_ai = asub.add_parser("run", help="按方案真正改名")
+    _ainame_common(run_ai)
+    run_ai.add_argument("--yes", action="store_true", help="确认写盘（不给则只预演）")
+
     # ---------------------------------------------------------- 字幕拆分
 
     group = sub.add_parser("split", help="多语言字幕批量拆分")
@@ -146,6 +180,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan_check.add_argument("--csv", default=None, help="把结果写成 CSV（UTF-8 BOM，Excel 直接开）")
     scan_check.add_argument("--json", action="store_true", help="输出 JSON")
+
+    search_check = csub.add_parser("search", help="在线搜索字幕（伪射手 / 动漫花园）")
+    search_check.add_argument("query", help="搜索关键词，一般填作品名")
+    search_check.add_argument(
+        "--source", default="all",
+        help=f"来源，逗号分隔：{','.join(subsearch.PROVIDER_KEYS)}，或 all（默认）",
+    )
+    search_check.add_argument("--limit", type=int, default=30, help="每个来源最多几条，默认 30")
+    search_check.add_argument("--json", action="store_true", help="输出 JSON")
+
+    grab_check = csub.add_parser("grab", help="取搜索结果的第 N 条，下载并补齐到视频目录")
+    grab_check.add_argument("query", help="搜索关键词，一般填作品名")
+    grab_check.add_argument("--index", type=int, default=1, help="取第几条结果，默认 1")
+    grab_check.add_argument("--source", default="all", help="来源，同 search")
+    grab_check.add_argument(
+        "--out", default="",
+        help="下载缓存目录，默认 %%APPDATA%%\\minxi\\subsearch",
+    )
+    grab_check.add_argument(
+        "--video-dir", dest="video_dir", default="",
+        help="把这些字幕按集号配到该目录的视频上（需要同时给 -r 才会进子目录）",
+    )
+    grab_check.add_argument("--video-ext", dest="video_ext", default=None, help="视频扩展名")
+    grab_check.add_argument("-r", "--recursive", action="store_true", help="递归子目录找视频")
+    grab_check.add_argument("--overwrite", action="store_true", help="覆盖已存在的目标字幕")
+    grab_check.add_argument(
+        "--set", dest="sub_set", default="",
+        help="压缩包里有多套字幕时用哪一套（名字见 grab 输出，如「雪飘」）",
+    )
+    grab_check.add_argument("--yes", action="store_true", help="确认下载并写盘（不给则只预演）")
+    grab_check.add_argument("--json", action="store_true", help="输出 JSON")
 
     return parser
 
@@ -708,6 +773,309 @@ def _cmd_subcheck_scan(args: argparse.Namespace, out: OutFn) -> int:
     return EXIT_OK
 
 
+def _sources_of(raw: str) -> tuple[str, ...]:
+    """``all`` 或 ``assrt,dmhy`` → 来源元组的写法。"""
+    text = (raw or "").strip().lower()
+    if not text or text == "all":
+        return subsearch.PROVIDER_KEYS
+    return tuple(token.strip() for token in text.split(",") if token.strip())
+
+
+def _cmd_subcheck_search(args: argparse.Namespace, out: OutFn) -> int:
+    try:
+        reports = subsearch.search(
+            args.query, sources=_sources_of(args.source), limit=args.limit
+        )
+    except subsearch.SearchError as exc:
+        out(str(exc), "error")
+        return EXIT_FAILED
+
+    hits = [hit for report in reports for hit in report.hits]
+
+    if args.json:
+        output.emit_json(
+            {
+                "query": args.query,
+                "reports": [
+                    {
+                        "provider": report.provider,
+                        "error": report.error,
+                        "hits": [
+                            {
+                                "provider": hit.provider,
+                                "title": hit.title,
+                                "page": hit.page,
+                                "download": hit.download,
+                                "magnet": hit.magnet,
+                                "langs": hit.langs,
+                                "format": hit.fmt,
+                                "date": hit.date,
+                                "publisher": hit.publisher,
+                                "note": hit.note,
+                                "downloads": hit.downloads,
+                            }
+                            for hit in report.hits
+                        ],
+                    }
+                    for report in reports
+                ],
+            },
+            out,
+        )
+        return EXIT_OK if hits else EXIT_FAILED
+
+    out(f"关键词  {args.query}", "info")
+    out("", "info")
+    # 序号跨来源连续编：grab --index N 取的就是这张表里的第 N 条
+    offset = 0
+    for report in reports:
+        out(f"■ {report.summary()}", "info" if report.ok else "error")
+        if report.error or not report.hits:
+            continue
+        rows = [
+            (
+                str(offset + index + 1),
+                _clip(hit.title, 62),
+                _clip(hit.detail_text, 34),
+                hit.date,
+                f"{hit.downloads}" if hit.downloads else "",
+            )
+            for index, hit in enumerate(report.hits)
+        ]
+        offset += len(report.hits)
+        output.table(("序号", "标题", "说明", "日期", "下载"), rows, out)
+        out("", "info")
+
+    if not hits:
+        out("没有搜到结果。换个关键词试试：优先用中文名，实在没有再用日文原名。", "warn")
+        return EXIT_FAILED
+
+    out(
+        "取第 N 条：minxi subcheck grab \"关键词\" --index N "
+        "--video-dir <视频目录> --yes",
+        "info",
+    )
+    return EXIT_OK
+
+
+def _cmd_subcheck_grab(args: argparse.Namespace, out: OutFn) -> int:
+    try:
+        reports = subsearch.search(
+            args.query, sources=_sources_of(args.source), limit=max(30, args.index)
+        )
+    except subsearch.SearchError as exc:
+        out(str(exc), "error")
+        return EXIT_FAILED
+
+    hits = [hit for report in reports for hit in report.hits]
+    if not hits:
+        for report in reports:
+            if report.error:
+                out(f"{report.label}：{report.error}", "warn")
+        out("没有搜到结果，无法下载。", "error")
+        return EXIT_FAILED
+    if not 1 <= args.index <= len(hits):
+        out(f"--index 超出范围（1~{len(hits)}）", "error")
+        return EXIT_USAGE
+
+    hit = hits[args.index - 1]
+    out(f"选中  {hit.provider_label} · {hit.title}", "info")
+    if hit.detail_text:
+        out(f"      {hit.detail_text}", "info")
+
+    videos: list = []
+    if args.video_dir:
+        video_exts = fs.normalize_exts(args.video_ext or subcheck.VIDEO_EXTS)
+        scan_result = fs.scan(
+            args.video_dir, recursive=args.recursive, exts=video_exts, excludes=()
+        )
+        if not scan_result.root.is_dir():
+            out(f"视频目录不存在：{scan_result.root}", "error")
+            return EXIT_FAILED
+        videos = scan_result.files
+        out(f"将匹配 {len(videos)} 个视频（{scan_result.root}）", "info")
+
+    if not args.yes:
+        out("", "info")
+        out("这是预演：确认后加 --yes 才会下载并写盘。", "info")
+        return EXIT_OK
+
+    cache = Path(args.out).expanduser() if args.out else subsearch.cache_dir(config_mod.app_dir())
+    try:
+        result = subsearch.grab(
+            hit,
+            dest_dir=cache,
+            videos=videos,
+            overwrite=args.overwrite,
+            prefer_set=args.sub_set or None,
+        )
+    except subsearch.SearchError as exc:
+        out(f"下载失败：{exc}", "error")
+        return EXIT_FAILED
+
+    if args.json:
+        output.emit_json(
+            {
+                "hit": {"provider": hit.provider, "title": hit.title, "page": hit.page},
+                "saved": str(result.saved) if result.saved else None,
+                "files": [str(path) for path in result.files],
+                "placed": [
+                    {"source": str(src), "target": str(dst)} for src, dst in result.placed
+                ],
+                "skipped": [
+                    {"path": str(path), "reason": reason} for path, reason in result.skipped
+                ],
+                "note": result.note,
+                "set": result.chosen,
+                "sets": [{"name": s.label, "files": len(s.files)} for s in result.sets],
+                "torrent": (
+                    {
+                        "name": result.meta.name,
+                        "files": len(result.meta.files),
+                        "subtitles": len(result.meta.subtitle_files()),
+                        "size": result.meta.size_text,
+                    }
+                    if result.meta is not None
+                    else None
+                ),
+            },
+            out,
+        )
+    out("", "info")
+    out(result.summary(), "ok" if result.ok else "warn")
+    if len(result.sets) > 1:
+        # 包里几套字幕都列出来：--set 后面填的就是这里的名字
+        out("", "info")
+        out(f"压缩包里 {len(result.sets)} 套字幕，这次用「{result.chosen}」：", "info")
+        for subset in result.sets:
+            mark = "*" if subset.label == result.chosen else " "
+            out(f" {mark} {subset.label}：{len(subset.files)} 个文件", "info")
+        out("   想换一套：加 --set 雪飘 重跑（压缩包已缓存，不会重复下载）", "info")
+    for source, target in result.placed:
+        out(f"  {source.name} → {target}", "ok")
+    for path, reason in result.skipped[:10]:
+        out(f"  跳过 {path.name}：{reason}", "info")
+    if len(result.skipped) > 10:
+        out(f"  ... 其余 {len(result.skipped) - 10} 个省略", "info")
+
+    if result.meta is not None:
+        out("", "info")
+        out(result.meta.describe(), "info")
+        out(result.saved.as_uri() if result.saved else "", "info")
+        out("种子已保存，可用 BT 客户端打开：只勾选字幕文件即可。", "info")
+
+    return EXIT_OK if result.ok else EXIT_FAILED
+
+
+def _ainame_json(plan: airename.Plan) -> dict:
+    return {
+        "need": plan.need,
+        "engine": plan.engine,
+        "rules": [{"old": r.old, "new": r.new} for r in plan.rules],
+        "cached": plan.cached,
+        "error": plan.error,
+        "state": plan.state,
+        "journal": plan.journal_id,
+        "items": [
+            {
+                "source": str(p.source),
+                "target": str(p.target),
+                "new_name": p.new_name,
+                "status": p.status,
+                "reason": p.reason,
+                "detail": p.detail,
+            }
+            for p in plan.proposals
+        ],
+    }
+
+
+def _cmd_ainame(args: argparse.Namespace, out: OutFn, *, apply: bool) -> int:
+    cfg = config_mod.Config.load()
+    llm_cfg = llm.LlmConfig(
+        base_url=cfg.llm_base_url,
+        model=cfg.llm_model,
+        api_key=llm.resolve_key(cfg.llm_api_key),
+        max_items=cfg.llm_max_items,
+    )
+
+    exts = None
+    if args.ext is not None:
+        exts = [
+            airename.normalize_ext(part) for part in args.ext.split(",") if part.strip()
+        ]
+    files = airename.expand(args.paths, recursive=not args.no_recursive, exts=exts)
+    need = " ".join(args.need.split())
+    if not files:
+        out("没有找到可改名的文件（隐藏文件不计入，检查一下 --ext）。", "error")
+        return EXIT_FAILED
+    if len(need) > airename.MAX_NEED_LEN:
+        out(f"需求最多 {airename.MAX_NEED_LEN} 字。", "error")
+        return EXIT_USAGE
+    # 纯替换需求在本地就能算，没配模型也照样预演
+    local_rules = airename.parse_replace_rules(need)
+    if not llm_cfg.ready and not local_rules:
+        out("未配置在线 AI 服务：先在设置里填地址 / 模型 / API Key，或设 MINXI_LLM_API_KEY。", "error")
+        return EXIT_FAILED
+
+    engine = "字面替换（本地）" if local_rules else f"模型 {llm_cfg.model}"
+    out(f"文件 {len(files)} 个 · 需求「{need}」 · {engine}", "info")
+    types = airename.scan_types(files)
+    if types:
+        out(
+            "类型："
+            + "、".join(f"{airename.ext_label(ext)} {count}" for ext, count in types),
+            "info",
+        )
+    plan = airename.analyze(
+        files, need, llm_cfg, on_event=out, use_cache=not args.no_cache
+    )
+    if not plan.proposals:
+        out(plan.error or "没有可改名的文件", "error")
+        return EXIT_FAILED
+
+    if plan.error and not plan.state:
+        out(plan.error, "error")
+
+    rows = [
+        (
+            _clip(p.source.name, 46),
+            _clip(p.new_name, 46),
+            p.status,
+            _clip(p.reason or p.detail, 30),
+        )
+        for p in plan.proposals
+    ]
+    if not args.json:
+        out("", "info")
+        output.table(("旧名称", "新名称", "状态", "说明"), rows, out)
+
+    if apply and args.yes and plan.ready:
+        out("", "info")
+        plan = airename.apply(plan, out)
+
+    if args.json:
+        output.emit_json(_ainame_json(plan), out)
+        if plan.error and apply and not plan.state:
+            return EXIT_FAILED
+        return EXIT_OK if (plan.state == "已完成" or plan.ready or not apply) else EXIT_FAILED
+
+    out("", "info")
+    out(plan.summary(), "ok" if plan.ready or plan.state == "已完成" else "warn")
+
+    if not apply:
+        out("这是预演。确认无误后：minxi ainame run <路径…> --need \"…\" --yes", "info")
+        return EXIT_OK if plan.ready else EXIT_FAILED
+    if not args.yes:
+        out(f"共 {len(plan.ready)} 条待执行：确认后加 --yes 才会改名。", "info")
+        return EXIT_OK
+    if plan.state == "已完成":
+        out(f"完成 {plan.count(airename.STATUS_DONE)} 个文件；撤销：minxi rename undo", "ok")
+        return EXIT_OK
+    out(f"执行未完成：{plan.error or plan.state}", "error")
+    return EXIT_FAILED
+
+
 def lang_name(code: str) -> str:
     return lang.label(code)
 
@@ -771,10 +1139,23 @@ def run(argv: list[str], out: OutFn | None = None) -> int:
         parser.parse_args(["split", "--help"])
         return EXIT_USAGE
 
+    if args.command == "ainame":
+        verb = getattr(args, "verb", None)
+        if verb == "plan":
+            return _cmd_ainame(args, out, apply=False)
+        if verb == "run":
+            return _cmd_ainame(args, out, apply=True)
+        parser.parse_args(["ainame", "--help"])
+        return EXIT_USAGE
+
     if args.command == "subcheck":
         verb = getattr(args, "verb", None)
         if verb == "scan":
             return _cmd_subcheck_scan(args, out)
+        if verb == "search":
+            return _cmd_subcheck_search(args, out)
+        if verb == "grab":
+            return _cmd_subcheck_grab(args, out)
         parser.parse_args(["subcheck", "--help"])
         return EXIT_USAGE
 

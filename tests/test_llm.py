@@ -110,6 +110,45 @@ class TestLlmMapping(unittest.TestCase):
         self.assertEqual(data["pairs"], {"0": 0})
 
 
+class TestRequestJson(unittest.TestCase):
+    """通用 JSON 对话：代码块容错 + 同一请求第二次走缓存。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.config = llm.LlmConfig(api_key="test", model="deepseek-chat")
+        self.cache_patch = mock.patch.object(
+            llm, "_cache_dir", return_value=Path(self._tmp.name)
+        )
+        self.cache_patch.start()
+
+    def tearDown(self) -> None:
+        self.cache_patch.stop()
+        self._tmp.cleanup()
+
+    def test_code_fence_tolerated_and_second_call_cached(self) -> None:
+        calls: list[dict] = []
+
+        def fake_post(_cfg, payload):
+            calls.append(payload)
+            return fake_response('```json\n{"renames":[{"index":1,"name":"a.ass"}]}\n```')
+
+        with mock.patch.object(llm, "_post", side_effect=fake_post):
+            data, cached = llm.request_json(self.config, "sys", "user", namespace="t")
+            again, cached_again = llm.request_json(self.config, "sys", "user", namespace="t")
+
+        self.assertFalse(cached)
+        self.assertTrue(cached_again)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(data, again)
+        self.assertEqual(data["renames"][0]["name"], "a.ass")
+
+    def test_namespace_file_name(self) -> None:
+        with mock.patch.object(llm, "_post", return_value=fake_response("{}")):
+            llm.request_json(self.config, "sys", "user", namespace="ainame")
+        files = list(Path(self._tmp.name).glob("ainame-*.json"))
+        self.assertEqual(len(files), 1)
+
+
 class TestKeyResolution(unittest.TestCase):
     def test_env_overrides_config(self) -> None:
         with mock.patch.dict("os.environ", {"MINXI_LLM_API_KEY": "from-env"}):

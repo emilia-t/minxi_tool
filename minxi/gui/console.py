@@ -38,6 +38,10 @@ HELP_TEXT = """可用命令
   rename scan <目录> [-r] [--ext ass,mkv]       扫描文件
   rename undo                                   撤销上一次改名
   rename journal                                查看执行记录
+  ainame plan <路径…> --need "需求"              按需求起名（预演，不动盘）
+  ainame run  <路径…> --need "需求" --yes         执行起名方案
+            「把 A 换成 B」这类替换需求在本地直接算，不调用模型
+    可选：--no-recursive 不进子目录，--ext ass,mkv 只处理这些类型（none 表示无后缀）
   split scan <字幕目录> [-r] [--mode auto|style|line|inline] [--out 目录]
   split run  <字幕目录> [--langs zh,ja] [--strip-fonts] [--overwrite] --yes
   doctor                                        环境自检
@@ -45,6 +49,27 @@ HELP_TEXT = """可用命令
   clear                                         清空终端
   help                                          显示这段说明
 提示：界面上的每个按钮都会对应这里的一条等价命令。"""
+
+
+_NEEDS_QUOTE = ' \t"&|<>^()'
+
+
+def _quote_argv(argv: list[str]) -> str:
+    """把参数拼成能直接粘回终端的一条命令。
+
+    cmd 与 PowerShell 都用 ``""`` 表示参数里的一个双引号，所以含空格或引号的
+    参数用双引号包起来、内部的 ``"`` 写成 ``""``。
+    """
+    parts: list[str] = []
+    for item in argv:
+        text = str(item)
+        if not text:
+            parts.append('""')
+        elif any(char in text for char in _NEEDS_QUOTE):
+            parts.append('"' + text.replace('"', '""') + '"')
+        else:
+            parts.append(text)
+    return " ".join(parts)
 
 
 class ConsoleWidget(QWidget):
@@ -104,8 +129,7 @@ class ConsoleWidget(QWidget):
         logfile.write(level, text)
 
     def echo(self, argv: list[str]) -> None:
-        quoted = " ".join(f'"{a}"' if " " in a else a for a in argv)
-        self.write(f"$ minxi {quoted}", "cmd")
+        self.write(f"$ minxi {_quote_argv(argv)}", "cmd")
 
     def focus_input(self) -> None:
         self.input.setFocus(Qt.ShortcutFocusReason)

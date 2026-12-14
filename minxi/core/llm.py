@@ -224,6 +224,74 @@ def request_mapping(
     return pairs, unmatched, False
 
 
+def request_json(
+    cfg: LlmConfig,
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    namespace: str = "json",
+    use_cache: bool = True,
+) -> tuple[dict, bool]:
+    """通用的一次性 JSON 对话：返回 (解析后的对象, 是否命中缓存)。
+
+    ``namespace`` 把不同用途的缓存分开存放，换提示词时改它（或改内容）就能让
+    旧缓存失效——缓存键里已经带了完整的 system / user 文本。
+    """
+    raw = json.dumps(
+        {
+            "ns": namespace,
+            "model": cfg.model,
+            "system": system_prompt,
+            "user": user_prompt,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    key = hashlib.sha1(raw.encode("utf-8")).hexdigest()
+    cache_path = _cache_dir() / f"{namespace}-{key}.json"
+    if use_cache and cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            data = cached.get("data")
+            if isinstance(data, dict):
+                return data, True
+        except (OSError, ValueError, KeyError):
+            pass
+
+    payload = {
+        "model": cfg.model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        response = _post(cfg, payload)
+    except LlmError as exc:
+        if "response_format" not in str(exc):
+            raise
+        payload.pop("response_format", None)
+        response = _post(cfg, payload)
+
+    try:
+        content = response["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LlmError(f"返回结构异常：{exc}") from exc
+
+    data = _extract_json(content)
+    if use_cache:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(
+                json.dumps({"data": data}, ensure_ascii=False), encoding="utf-8"
+            )
+        except OSError:
+            pass
+    return data, False
+
+
 def resolve_key(stored: str = "") -> str:
     """优先读环境变量，避免把密钥写进配置文件。"""
     return os.environ.get("MINXI_LLM_API_KEY", "").strip() or stored.strip()

@@ -97,6 +97,13 @@ class Config:
     subcheck_recursive: bool = True
     subcheck_embedded: bool = True
     subcheck_external: bool = True
+    # 文件批量重命名AI：历史需求（新的在前，最多 30 条）与上次使用的目录
+    ainame_history: list[str] = field(default_factory=list)
+    ainame_last_dir: str = ""
+    ainame_recursive: bool = True
+    # 字幕在线搜索：记住勾选的来源，免得每次重选
+    subsearch_sources: list[str] = field(default_factory=lambda: ["assrt", "dmhy"])
+    subsearch_overwrite: bool = False
     # 运行日志输出目录；留空表示默认 %APPDATA%\minxi\logs
     log_dir: str = ""
 

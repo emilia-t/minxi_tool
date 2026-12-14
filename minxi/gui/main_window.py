@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 from .. import __version__, app
 from ..cli.main import run as run_command
 from ..core import config as config_mod
+from .ainame_view import AiRenameView
 from .console import ConsoleWidget
 from .rename_view import RenameView
 from .settings_view import SettingsView
@@ -111,12 +112,15 @@ class MainWindow(QMainWindow):
 
         self.rename_view = RenameView(self.console, self.cfg, self)
         self.rename_view.settings_requested.connect(self._open_settings)
+        self.ainame_view = AiRenameView(self.console, self.cfg, self)
+        self.ainame_view.settings_requested.connect(self._open_settings)
         self.split_view = SplitView(self.console, self.cfg, self)
         self.subcheck_view = SubcheckView(self.console, self.cfg, self)
         self.settings_view = SettingsView(self.cfg, self.console, self)
 
         self.stack = QStackedWidget(self)
         self.stack.addWidget(self.rename_view)
+        self.stack.addWidget(self.ainame_view)
         self.stack.addWidget(self.split_view)
         self.stack.addWidget(self.subcheck_view)
         self.stack.addWidget(self.settings_view)
@@ -153,6 +157,10 @@ class MainWindow(QMainWindow):
         if key == "rename":
             self.stack.setCurrentWidget(self.rename_view)
             self.statusBar().showMessage("字幕文件批量重命名")
+            return
+        if key == "ainame":
+            self.stack.setCurrentWidget(self.ainame_view)
+            self.statusBar().showMessage("文件批量重命名AI")
             return
         if key == "split":
             self.stack.setCurrentWidget(self.split_view)

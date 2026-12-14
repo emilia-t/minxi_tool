@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "minxi-tool"
-version = "0.4.1"
+version = "0.5.1"
 description = "个人日常工具箱：图形界面 + 命令行，字幕重命名、多语言拆分与剧集字幕检查"
 readme = "README.md"
 requires-python = ">=3.10"

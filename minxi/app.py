@@ -18,11 +18,17 @@ class ToolSpec:
 
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("rename", "字幕文件批量重命名", "字幕目录 + 视频目录，配对后改成同名", ready=True),
+    ToolSpec(
+        "ainame",
+        "文件批量重命名AI",
+        "勾好文件和目录，写一句需求，让在线 AI 给出新文件名",
+        ready=True,
+    ),
     ToolSpec("split", "多语言字幕批量拆分", "一个双语字幕拆成每种语言一份", ready=True),
     ToolSpec(
         "subcheck",
         "MKV剧集字幕检查",
-        "扫描目录，整理每个视频有没有字幕（内嵌 / 外挂）",
+        "扫描目录，整理每个视频有没有字幕（内嵌 / 外挂），缺的可以在线搜来补齐",
         ready=True,
     ),
 )
