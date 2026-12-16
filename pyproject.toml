@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "minxi-tool"
+name = "mx_anime_tool"
 version = "0.7.1"
 description = "个人日常工具箱：图形界面 + 命令行，字幕重命名、多语言拆分、剧集字幕检查、文件清理与动漫 BT 下载"
 readme = "README.md"

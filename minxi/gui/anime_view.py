@@ -344,7 +344,7 @@ class AnimeView(QWidget):
             self.engine_label.setText(text)
         else:
             self.engine_label.setText("下载方式：内置下载器")
-            self.engine_label.setToolTip("由 minxi_tool 自己下载，进度 / 暂停 / 续传都在下面的任务表里")
+            self.engine_label.setToolTip("由 mx_anime_tool 自己下载，进度 / 暂停 / 续传都在下面的任务表里")
             self.engine_label.setStyleSheet(f"color: {theme.MUTED_INK};")
         if not self.save_edit.hasFocus():
             # 用户没在编辑时跟随设置页里的保存目录
@@ -774,7 +774,7 @@ class AnimeView(QWidget):
             return
         self.notifier.attach(self.window())
         self.notifier.notify(
-            "minxi_tool · 下载失败",
+            "mx_anime_tool · 下载失败",
             f"{record.title}\n{detail}",
         )
 

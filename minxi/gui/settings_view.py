@@ -108,7 +108,7 @@ class SettingsView(QWidget):
             _hint(
                 "把整个界面等比例缩放：文字、按钮、图标、表格行高与间距一起变，最高 300%。\n"
                 "默认 100%，另有 125% / 150% / 175% / 200% / 250% / 300% 六档可选；"
-                "点选后立即保存并写入配置，重启 minxi_tool 后按新的大小打开。",
+                "点选后立即保存并写入配置，重启 mx_anime_tool 后按新的大小打开。",
                 body,
             )
         )
@@ -142,7 +142,7 @@ class SettingsView(QWidget):
         self.scale_current = QLabel("", body)
         self.scale_current.setProperty("role", "hint")
         self.scale_restart_btn = QPushButton("立即重启", body)
-        self.scale_restart_btn.setToolTip("关闭当前窗口并按新的界面大小重新打开 minxi_tool")
+        self.scale_restart_btn.setToolTip("关闭当前窗口并按新的界面大小重新打开 mx_anime_tool")
         self.scale_restart_btn.clicked.connect(self._restart_now)
         scale_status_row = QHBoxLayout()
         scale_status_row.setSpacing(8)
@@ -303,7 +303,7 @@ class SettingsView(QWidget):
         layout.addWidget(
             _hint(
                 "「动漫番剧搜索下载」用哪种方式下载：\n"
-                "· 内置下载器：minxi_tool 自己下载（纯标准库），进度、暂停、续传都在任务表里；\n"
+                "· 内置下载器：mx_anime_tool 自己下载（纯标准库），进度、暂停、续传都在任务表里；\n"
                 "· 比特彗星：把 .torrent 文件或磁力链接交给本机安装的 BitComet。",
                 body,
             )
@@ -574,7 +574,7 @@ class SettingsView(QWidget):
                 f"当前生效：{active}%{suffix} · 已保存：{saved}%（重启后生效）"
             )
             self.scale_note.setText(
-                f"界面大小已保存为 {saved}%。重启 minxi_tool 后，整个界面会按这个比例重新打开。"
+                f"界面大小已保存为 {saved}%。重启 mx_anime_tool 后，整个界面会按这个比例重新打开。"
             )
             self.scale_note.show()
             self.scale_restart_btn.show()
@@ -600,7 +600,7 @@ class SettingsView(QWidget):
         self._refresh_scale_note()
         if percent != self._active_scale:
             self._reveal_scale_hint()
-            self.console.write(f"界面大小已设为 {percent}%，重启 minxi_tool 后生效", "ok")
+            self.console.write(f"界面大小已设为 {percent}%，重启 mx_anime_tool 后生效", "ok")
         elif percent != previous:
             self.console.write(f"界面大小已设为 {percent}%（与当前生效大小一致）", "ok")
 
@@ -628,8 +628,8 @@ class SettingsView(QWidget):
             return
         answer = QMessageBox.question(
             self,
-            "重启 minxi_tool",
-            f"现在以 {saved}% 的界面大小重新打开 minxi_tool？\n\n"
+            "重启 mx_anime_tool",
+            f"现在以 {saved}% 的界面大小重新打开 mx_anime_tool？\n\n"
             "当前窗口会关闭，正在进行的任务（改名、下载等）会被中断。",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.Yes,
@@ -647,7 +647,7 @@ class SettingsView(QWidget):
             started = bool(started and started[0])
         if not started:
             self._set_status(
-                f"没能自动重启，请手动关闭并重新打开 minxi_tool（已保存 {saved}%）。",
+                f"没能自动重启，请手动关闭并重新打开 mx_anime_tool（已保存 {saved}%）。",
                 "warn",
             )
             return
@@ -881,7 +881,7 @@ class SettingsView(QWidget):
                 "需要重启",
                 "配置文件位置已更改。\n\n"
                 "本次会话已经切换到新位置，但为确保所有环节都从新文件读取，"
-                "请关闭并重新打开 minxi_tool。\n\n"
+                "请关闭并重新打开 mx_anime_tool。\n\n"
                 f"新位置：{target}\n"
                 f"旧位置：{old_path}{kept}",
             )

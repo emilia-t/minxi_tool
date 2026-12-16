@@ -23,7 +23,7 @@ class TrayNotifier(QObject):
         self._window = window
         if self._tray is not None and window is not None:
             title = window.windowTitle().strip()
-            self._tray.setToolTip(title or "minxi_tool")
+            self._tray.setToolTip(title or "mx_anime_tool")
 
     @property
     def tray_available(self) -> bool:
@@ -56,9 +56,9 @@ class TrayNotifier(QObject):
             style = self._window.style() if self._window is not None else QApplication.style()
             tray.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_MessageBoxWarning))
             if self._window is not None:
-                tray.setToolTip(self._window.windowTitle().strip() or "minxi_tool")
+                tray.setToolTip(self._window.windowTitle().strip() or "mx_anime_tool")
             else:
-                tray.setToolTip("minxi_tool")
+                tray.setToolTip("mx_anime_tool")
             tray.activated.connect(self._on_activated)
             self._tray = tray
         return self._tray

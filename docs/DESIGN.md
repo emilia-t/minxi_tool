@@ -1,4 +1,4 @@
-# minxi_tool 设计方案
+# mx_anime_tool 设计方案
 
 > 版本 v0.1 · 2026-12-08
 > 状态：待确认（技术选型 + 命名规则定稿后进入 M1）
@@ -16,7 +16,7 @@
 | 第三个工具 | MKV 剧集字幕检查（每个视频有没有内嵌 / 外挂字幕） |
 | 第四个工具 | 文件批量重命名AI（含子目录与文件类型勾选 + 一句需求；替换类需求本地算，其余交给在线模型起名） |
 | 平台 | Windows（主力），代码层面尽量不绑死 |
-| 仓库 | `D:\minxi_tool`，已关联 `github.com/emilia-t/minxi_tool`，Apache-2.0 |
+| 仓库 | `D:\mx_anime_tool`，已关联 `github.com/emilia-t/mx_anime_tool`，Apache-2.0 |
 
 设计原则只有三条：
 
@@ -69,7 +69,7 @@
 ## 2. 目录结构
 
 ```
-D:\minxi_tool\
+D:\mx_anime_tool\
 ├─ minxi\                      # 主包
 │  ├─ __main__.py              # 双入口分发：有子命令走 CLI，否则拉起 GUI
 │  ├─ app.py                   # 工具注册表，左侧菜单由它生成
@@ -463,7 +463,7 @@ setx MINXI_LLM_API_KEY "sk-..."
 原计划用 PyInstaller 打一个双入口 exe。实际做下来改成了**目录内置运行时**：
 
 ```
-minxi_tool\
+mx_anime_tool\
 ├─ minxi.bat            双击启动；带参数走 CLI
 ├─ runtime\             便携 Python 3.13.12 + PySide6-Essentials（约 242 MB）
 └─ minxi\               源码
@@ -932,7 +932,7 @@ minxi cleanup delete <目录> -r --ext mkv,srt [--trash] --yes
 
 ### 6.7 动漫番剧搜索下载（M4.14 已落地）
 
-需求原话是「抓取各种动漫视频网站的 BT 种子资源并下载」，并且希望下载器本身集成进 minxi_tool。
+需求原话是「抓取各种动漫视频网站的 BT 种子资源并下载」，并且希望下载器本身集成进 mx_anime_tool。
 所以做成了两层：**多站聚合搜索在前，内置 BT 下载器在后**；比特彗星作为可选的第二下载方式，
 只有在设置里选了它才需要外部程序目录。
 

@@ -1,5 +1,5 @@
 @echo off
-REM minxi_tool launcher
+REM mx_anime_tool launcher
 REM   double-click        -> start GUI (bundled runtime, no console window)
 REM   minxi.bat <command> -> run CLI, e.g. minxi.bat rename scan . -r
 REM The bundled runtime lives in .\runtime and does not depend on the system Python.

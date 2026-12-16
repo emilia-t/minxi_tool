@@ -1,6 +1,6 @@
 """内置轻量 BT 下载器：纯标准库，不依赖外部 BT 客户端。
 
-集成在 minxi_tool 里的理由：下番不该为了一个下载动作再装一个客户端。
+集成在 mx_anime_tool 里的理由：下番不该为了一个下载动作再装一个客户端。
 能力边界写得直白些——
 
   做：解析 .torrent（含多文件与填充文件）→ HTTP(S) / UDP tracker 获取节点 →
@@ -93,7 +93,7 @@ def is_permanent_failure(error: str | None) -> bool:
     return any(hint.lower() in text for hint in _PERMANENT_ERROR_HINTS)
 
 PEER_ID_PREFIX = b"-MX0100-"
-_UA = "minxi_tool bt/1.0"
+_UA = "mx_anime_tool bt/1.0"
 
 
 class BtError(RuntimeError):

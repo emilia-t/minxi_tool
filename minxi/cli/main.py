@@ -42,7 +42,7 @@ def _console_out(text: str, level: str = "info") -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="minxi",
-        description="minxi_tool —— 个人日常工具箱（命令行调试入口）",
+        description="mx_anime_tool —— 个人日常工具箱（命令行调试入口）",
     )
     parser.add_argument("--version", action="version", version=f"minxi {__version__}")
 

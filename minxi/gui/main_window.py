@@ -75,7 +75,7 @@ class MainWindow(QMainWindow):
             getattr(self.cfg, "ui_scale", config_mod.UI_SCALE_DEFAULT)
         )
 
-        self.setWindowTitle(f"minxi_tool {__version__}")
+        self.setWindowTitle(f"mx_anime_tool {__version__}")
         init_w, init_h, min_w, min_h = self._initial_window_size()
         self.resize(init_w, init_h)
         self.setMinimumSize(min_w, min_h)
@@ -214,7 +214,7 @@ class MainWindow(QMainWindow):
         shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
         shortcut.activated.connect(self.console.focus_input)
 
-        self.console.write(f"minxi_tool {__version__} · 命令行与界面共用同一内核", "muted")
+        self.console.write(f"mx_anime_tool {__version__} · 命令行与界面共用同一内核", "muted")
         if self._active_scale != config_mod.UI_SCALE_DEFAULT:
             self.console.write(f"界面大小：{self._active_scale}% 缩放", "muted")
         self.console.write("输入 help 查看用法，Ctrl+K 聚焦终端", "muted")
@@ -446,7 +446,7 @@ def run_gui(argv: list[str] | None = None) -> int:
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
-    QApplication.setApplicationName("minxi_tool")
+    QApplication.setApplicationName("mx_anime_tool")
     qapp = QApplication(sys.argv[:1])
     theme.apply_theme(qapp, mode)
     window = MainWindow()
