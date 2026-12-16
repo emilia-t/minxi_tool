@@ -150,10 +150,6 @@ class CleanupView(QWidget):
         hint.setWordWrap(True)
 
         # --- 类型勾选 ---
-        self.types_caption = QLabel("", self)
-        self.types_caption.setProperty("role", "hint")
-        self.types_caption.setWordWrap(True)
-
         self.types_all_btn = QToolButton(self)
         self.types_all_btn.setText("全选")
         self.types_all_btn.setAutoRaise(True)
@@ -172,7 +168,7 @@ class CleanupView(QWidget):
 
         types_row = QHBoxLayout()
         types_row.setSpacing(6)
-        types_row.addWidget(self.types_caption, 1)
+        types_row.addStretch(1)
         types_row.addWidget(self.types_all_btn, 0)
         types_row.addWidget(self.types_none_btn, 0)
 
@@ -502,14 +498,15 @@ class CleanupView(QWidget):
         return "\n".join(lines)
 
     def _update_types_caption(self) -> None:
+        """已勾选数量放进类型面板的悬停提示里，不单独占一行。"""
         total = self.types.count()
         if not total:
             word = SORT_WORDS.get(self._type_sort, "按数量")
-            self.types_caption.setText(f"文件类型：扫描后{word}列出")
+            self.types.setToolTip(f"扫描后{word}列出文件类型；勾选的类型才会进表、才会被删")
             return
         picked = len(self._checked_exts())
-        self.types_caption.setText(
-            f"文件类型（勾选的才进表、才会被删）：已勾选 {picked}/{total} 种"
+        self.types.setToolTip(
+            f"已勾选 {picked}/{total} 种文件类型；勾选的才进表、才会被删"
         )
 
     def _checked_exts(self) -> set[str]:
