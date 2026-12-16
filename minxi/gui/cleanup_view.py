@@ -166,12 +166,6 @@ class CleanupView(QWidget):
         self.types_none_btn.clicked.connect(lambda: self._set_all_types(False))
         self.types_none_btn.setEnabled(False)
 
-        types_row = QHBoxLayout()
-        types_row.setSpacing(6)
-        types_row.addStretch(1)
-        types_row.addWidget(self.types_all_btn, 0)
-        types_row.addWidget(self.types_none_btn, 0)
-
         # 排序方式：三个互斥的选项按钮，始终有一个按着（排序总得有个顺序）。
         # 切换只重排类型条，不重扫，勾选状态原样保留。
         self._sort_buttons: dict[str, QPushButton] = {}
@@ -196,6 +190,9 @@ class CleanupView(QWidget):
             self._sort_buttons[mode] = button
             sort_row.addWidget(button, 0)
         sort_row.addStretch(1)
+        # 全选 / 全不选跟在类型排序同一行最右侧，不再单独占一行
+        sort_row.addWidget(self.types_all_btn, 0)
+        sort_row.addWidget(self.types_none_btn, 0)
 
         self.types = QListWidget(self)
         self.types.setObjectName("types")
@@ -288,7 +285,6 @@ class CleanupView(QWidget):
         layout.addLayout(grid)
         layout.addLayout(bar)
         layout.addWidget(hint)
-        layout.addLayout(types_row)
         layout.addLayout(sort_row)
         layout.addWidget(self.types)
         layout.addWidget(self.table, 1)
