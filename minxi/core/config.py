@@ -76,6 +76,9 @@ class Config:
     recursive: bool = False
     default_template: str = "{title} S{season:02}E{episode:02} [{lang}]"
     console_height: int = 130
+    # 界面主题（dark 黑夜 / light 白天）与右侧终端坞宽度（像素）
+    ui_mode: str = "dark"
+    dock_width: int = 348
     video_exts: list[str] = field(
         default_factory=lambda: [".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".mov"]
     )

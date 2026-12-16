@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPalette
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -38,11 +38,6 @@ from .console import ConsoleWidget
 from .subsearch_dialog import open_dialog
 from .task import Task
 from .widgets import page_header, set_variant
-
-COLOR_OK = theme.Q_OK
-COLOR_LOOSE = theme.Q_PENDING
-COLOR_BAD = theme.Q_BAD
-COLOR_IDLE = theme.Q_IDLE
 
 COLUMNS = ("集号", "视频文件", "内嵌字幕", "外挂字幕", "结论")
 # 第一列要留出折叠三角的位置，比纯文字宽度多给 20px
@@ -139,13 +134,8 @@ class SubcheckView(QWidget):
         )
 
         for button in (self.filter_missing_btn, self.filter_has_btn):
-            # 按下态用主题的高亮色（和左侧工具条的选中项一致），浅色 / 深色下都看得清
-            button.setStyleSheet(
-                "QPushButton { padding: 0 14px; }"
-                "QPushButton:checked {"
-                " background: rgba(70,211,182,0.16);"
-                " border: 1px solid #2E8E7F; color: #66E1C9; font-weight: 600; }"
-            )
+            # 按下态用主题的强调色（和左侧工具条的选中项一致），白天 / 黑夜下都看得清
+            set_variant(button, "filter")
 
         # 折叠/展开全部：作品多的时候，收起后一屏能横向对比每部番缺多少集
         self.collapse_btn = QPushButton("全部折叠", self)
@@ -203,7 +193,7 @@ class SubcheckView(QWidget):
             "「硬字幕」（压在画面里的那种）在容器里没有痕迹，这里不去猜。",
             self,
         )
-        self.hint.setStyleSheet("color: palette(mid);")
+        self.hint.setProperty("role", "hint")
         self.hint.setWordWrap(True)
 
         # --- 结果树 ---
@@ -249,7 +239,7 @@ class SubcheckView(QWidget):
         self._sync_sort_indicator()
 
         self.summary = QLabel("尚未检查", self)
-        self.summary.setStyleSheet("color: palette(mid);")
+        self.summary.setProperty("role", "hint")
         self.summary.setWordWrap(True)
 
         layout = QVBoxLayout(self)
@@ -694,9 +684,9 @@ class SubcheckView(QWidget):
             head_font = QFont(self.tree.font())
             head_font.setBold(True)
             node.setFont(0, head_font)
-            # Midlight 比 AlternateBase 明显：作品行要一眼能看出「这是另一部番」
-            shade = self.palette().color(QPalette.Midlight)
-            text_color = self.palette().color(QPalette.Text)
+            # 组头底色比交替行明显：作品行要一眼能看出「这是另一部番」
+            shade = theme.qc("group_row")
+            text_color = theme.qc("text")
             for column in range(len(COLUMNS)):
                 node.setBackground(column, shade)
                 node.setForeground(column, text_color)
@@ -720,7 +710,7 @@ class SubcheckView(QWidget):
             item = QTreeWidgetItem()
             item.setFirstColumnSpanned(True)
             item.setText(0, empty)
-            item.setForeground(0, self.palette().color(QPalette.Mid))
+            item.setForeground(0, theme.qc("muted_ink"))
             item.setFlags(Qt.ItemIsEnabled)
             pending.append((item, ""))
 
@@ -744,9 +734,9 @@ class SubcheckView(QWidget):
         if not entry.ok:
             item.setForeground(
                 0,
-                COLOR_BAD if entry.status in {
+                theme.qc("bad") if entry.status in {
                     subcheck.STATUS_NONE, subcheck.STATUS_ERROR
-                } else COLOR_LOOSE,
+                } else theme.qc("loose"),
             )
 
         item.setText(1, entry.video.name)
@@ -756,32 +746,32 @@ class SubcheckView(QWidget):
         item.setText(2, entry.embedded_text)
         item.setToolTip(2, entry.detail)
         if entry.has_embedded:
-            item.setForeground(2, COLOR_OK)
+            item.setForeground(2, theme.qc("ok"))
         elif entry.embedded_text in {"无", "未支持", "未检查"}:
-            item.setForeground(2, self.palette().color(QPalette.Mid))
+            item.setForeground(2, theme.qc("muted_ink"))
 
         item.setText(3, entry.external_text)
         item.setToolTip(3, entry.detail)
         if entry.has_external:
-            item.setForeground(3, COLOR_OK)
+            item.setForeground(3, theme.qc("ok"))
         elif entry.loose:
-            item.setForeground(3, COLOR_LOOSE)
+            item.setForeground(3, theme.qc("loose"))
         else:
-            item.setForeground(3, self.palette().color(QPalette.Mid))
+            item.setForeground(3, theme.qc("muted_ink"))
 
         item.setText(4, entry.status)
         item.setToolTip(4, entry.detail)
         item.setForeground(
             4,
             {
-                subcheck.STATUS_BOTH: COLOR_OK,
-                subcheck.STATUS_EMBEDDED: COLOR_OK,
-                subcheck.STATUS_EXTERNAL: COLOR_OK,
-                subcheck.STATUS_LOOSE: COLOR_LOOSE,
-                subcheck.STATUS_PARTIAL: COLOR_LOOSE,
-                subcheck.STATUS_NONE: COLOR_BAD,
-                subcheck.STATUS_ERROR: COLOR_BAD,
-            }.get(entry.status, COLOR_IDLE),
+                subcheck.STATUS_BOTH: theme.qc("ok"),
+                subcheck.STATUS_EMBEDDED: theme.qc("ok"),
+                subcheck.STATUS_EXTERNAL: theme.qc("ok"),
+                subcheck.STATUS_LOOSE: theme.qc("loose"),
+                subcheck.STATUS_PARTIAL: theme.qc("loose"),
+                subcheck.STATUS_NONE: theme.qc("bad"),
+                subcheck.STATUS_ERROR: theme.qc("bad"),
+            }.get(entry.status, theme.qc("idle")),
         )
 
     # ------------------------------------------------------------------ 折叠
@@ -822,6 +812,10 @@ class SubcheckView(QWidget):
             self.cfg.save()
         except OSError as exc:
             self.console.write(f"配置保存失败：{exc}", "warn")
+
+    def refresh_theme(self) -> None:
+        """白天 / 黑夜切换后：重铺结果树的行颜色与组头底色。"""
+        self._fill_table()
 
     def is_busy(self) -> bool:
         return self._busy

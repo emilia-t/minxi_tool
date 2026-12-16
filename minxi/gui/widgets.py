@@ -1,23 +1,36 @@
-"""夜航 · 剪辑台的公共控件：顶栏、图标导航轨、指标条、运行步骤面板等。
+"""夜航 · 剪辑台的公共控件：顶栏、图标导航轨、主题开关、指标条、运行步骤面板等。
 
 这些部件只负责呈现与发信号，不碰业务；业务状态仍由各页面（如 RenameView）持有。
+颜色全部经 ``theme`` 令牌读取，切换白天 / 黑夜后各自的 ``refresh_theme()`` 会重绘。
 """
 
 from __future__ import annotations
 
 import html
+import math
 from typing import Iterable
 
-from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import (
+    QByteArray,
+    QEasingCurve,
+    QEvent,
+    QPointF,
+    QRectF,
+    Qt,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
     QPainter,
+    QPainterPath,
     QPalette,
     QPen,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QFrame,
     QHBoxLayout,
@@ -25,6 +38,8 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSizePolicy,
+    QSplitter,
+    QSplitterHandle,
     QStyle,
     QStyleOptionViewItem,
     QStyledItemDelegate,
@@ -96,7 +111,7 @@ def nav_renderer(key: str, color: str) -> QSvgRenderer:
 
 
 def set_variant(button: QPushButton, variant: str) -> None:
-    """给按钮设置样式变体：primary / ghost / danger / dangerSolid。"""
+    """给按钮设置样式变体：primary / ghost / danger / dangerSolid / filter。"""
     button.setProperty("variant", variant)
     button.style().unpolish(button)
     button.style().polish(button)
@@ -106,8 +121,8 @@ def legend_chip(color: str, text: str) -> QLabel:
     label = QLabel(
         f"<span style='color:{color}; font-size:11px'>●</span>&nbsp;{html.escape(text)}"
     )
+    label.setObjectName("legendChip")
     label.setTextFormat(Qt.TextFormat.RichText)
-    label.setStyleSheet(f"color: #8498AC; font-size: 11px;")
     label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
     return label
 
@@ -147,29 +162,28 @@ class TopBar(QWidget):
         self.setObjectName("topbar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(48)
+        self._index = "01"
+        self._title = "字幕文件批量重命名"
 
         logo = QLabel("m", self)
         logo.setObjectName("logoBadge")
         logo.setFixedSize(24, 24)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        wordmark = QLabel("minxi&nbsp;<span style='font-weight:400; color:#7F93A7'>tool</span>", self)
-        wordmark.setObjectName("wordmark")
-        wordmark.setTextFormat(Qt.TextFormat.RichText)
+        self.wordmark = QLabel(self)
+        self.wordmark.setObjectName("wordmark")
+        self.wordmark.setTextFormat(Qt.TextFormat.RichText)
 
-        divider = QFrame(self)
-        divider.setFixedSize(1, 16)
-        divider.setStyleSheet("background: #2A3B4D; border: none;")
+        self.divider = QFrame(self)
+        self.divider.setFixedSize(1, 16)
 
         self.crumb = QLabel(self)
         self.crumb.setObjectName("crumb")
         self.crumb.setTextFormat(Qt.TextFormat.RichText)
 
-        kernel = QLabel(
-            "<span style='color:#46D3B6'>●</span>&nbsp; 内核就绪", self
-        )
-        kernel.setObjectName("kernelState")
-        kernel.setTextFormat(Qt.TextFormat.RichText)
+        self.kernel = QLabel(self)
+        self.kernel.setObjectName("kernelState")
+        self.kernel.setTextFormat(Qt.TextFormat.RichText)
 
         self.version = QLabel(f"v{__version__}", self)
         self.version.setObjectName("verPill")
@@ -178,30 +192,202 @@ class TopBar(QWidget):
         layout.setContentsMargins(16, 0, 16, 0)
         layout.setSpacing(10)
         layout.addWidget(logo)
-        layout.addWidget(wordmark)
+        layout.addWidget(self.wordmark)
         layout.addSpacing(4)
-        layout.addWidget(divider)
+        layout.addWidget(self.divider)
         layout.addSpacing(4)
         layout.addWidget(self.crumb)
         layout.addStretch(1)
-        layout.addWidget(kernel)
+        layout.addWidget(self.kernel)
         layout.addWidget(self.version)
 
-        self.set_crumb("01", "字幕文件批量重命名")
+        self.refresh_theme()
+        self.set_crumb(self._index, self._title)
+
+    def refresh_theme(self) -> None:
+        self.wordmark.setText(
+            "minxi&nbsp;<span style='font-weight:400; color:"
+            f"{theme.WORDMARK_SUB}'>tool</span>"
+        )
+        self.kernel.setText(
+            f"<span style='color:{theme.TEAL}'>●</span>&nbsp; 内核就绪"
+        )
+        self.divider.setStyleSheet(f"background: {theme.LINE_2}; border: none;")
+        self.set_crumb(self._index, self._title)
 
     def set_crumb(self, index: str, title: str) -> None:
+        self._index = index
+        self._title = title
         prefix = f"{html.escape(index)} " if index else ""
         self.crumb.setText(
             "本地工作台&nbsp;&nbsp;/&nbsp;&nbsp;"
-            f"<span style='color:#C9D7E4; font-weight:500'>{prefix}{html.escape(title)}</span>"
+            f"<span style='color:{theme.CRUMB_CURRENT}; font-weight:500'>"
+            f"{prefix}{html.escape(title)}</span>"
         )
+
+
+# ------------------------------------------------------------------ 主题开关
+
+
+class ThemeSwitch(QAbstractButton):
+    """左下角的白天 / 黑夜开关：胶囊轨道 + 滑钮（月亮 / 太阳）+ 当前模式小字。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("themeSwitch")
+        self.setCheckable(True)
+        self.setFixedSize(60, 46)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAccessibleName("白天 / 黑夜模式开关")
+        self.setAccessibleDescription("切换界面为黑夜模式或白天模式")
+        self._hover = False
+        self._pos = 0.0  # 0 = 黑夜（滑钮在左），1 = 白天（滑钮在右）
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(150)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim)
+        self.toggled.connect(self._on_toggled)
+        self._sync_tooltip()
+
+    # ---- 状态同步 ----
+    def sync_state(self, light: bool) -> None:
+        """只同步显示状态，不触发切换信号、不播动画。"""
+        self.blockSignals(True)
+        self.setChecked(light)
+        self.blockSignals(False)
+        self._anim.stop()
+        self._pos = 1.0 if light else 0.0
+        self._sync_tooltip()
+        self.update()
+
+    def _on_anim(self, value) -> None:
+        self._pos = float(value)
+        self.update()
+
+    def _on_toggled(self, checked: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._pos)
+        self._anim.setEndValue(1.0 if checked else 0.0)
+        self._anim.start()
+        self._sync_tooltip()
+
+    def _sync_tooltip(self) -> None:
+        if self.isChecked():
+            self.setToolTip("当前：白天模式 · 点击切换到黑夜模式")
+        else:
+            self.setToolTip("当前：黑夜模式 · 点击切换到白天模式")
+
+    # ---- 交互反馈 ----
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    # ---- 绘制 ----
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        width = float(self.width())
+        height = float(self.height())
+        if self._hover:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(theme.qc("SWITCH_HOVER_BG"))
+            painter.drawRoundedRect(QRectF(0.0, 1.0, width, height - 2.0), 8.0, 8.0)
+
+        checked = self.isChecked()
+        track_x, track_y, track_w, track_h = 8.0, 5.0, 44.0, 24.0
+        fill = theme.qc("SWITCH_ON_BG") if checked else theme.qc("SWITCH_TRACK_OFF")
+        border = theme.qc("SWITCH_ON_BORDER") if checked else theme.qc("SWITCH_TRACK_BORDER")
+        painter.setBrush(fill)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(
+            QRectF(track_x + 0.5, track_y + 0.5, track_w - 1.0, track_h - 1.0),
+            (track_h - 1.0) / 2.0,
+            (track_h - 1.0) / 2.0,
+        )
+
+        knob_d = 18.0
+        knob_y = track_y + (track_h - knob_d) / 2.0
+        left_x = track_x + 3.0
+        right_x = track_x + track_w - 3.0 - knob_d
+        knob_x = left_x + (right_x - left_x) * self._pos
+
+        painter.setBrush(theme.qc("SWITCH_KNOB"))
+        if checked:
+            painter.setPen(Qt.PenStyle.NoPen)
+        else:
+            painter.setPen(QPen(theme.qc("SWITCH_KNOB_BORDER"), 1.0))
+        painter.drawEllipse(QRectF(knob_x, knob_y, knob_d, knob_d))
+
+        icon = QRectF(knob_x + 3.3, knob_y + 3.3, 11.4, 11.4)
+        if checked:
+            self._draw_sun(painter, icon, theme.qc("SWITCH_ICON_SUN"))
+        else:
+            self._draw_moon(painter, icon, theme.qc("SWITCH_ICON_MOON"))
+
+        font = theme.ui_font(10, 600)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.2)
+        painter.setFont(font)
+        painter.setPen(theme.qc("SWITCH_CAPTION"))
+        painter.drawText(
+            QRectF(0.0, 33.0, width, 13.0),
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+            "白天模式" if checked else "黑夜模式",
+        )
+        painter.end()
+
+    @staticmethod
+    def _draw_sun(painter: QPainter, rect: QRectF, color: QColor) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        center = rect.center()
+        radius = rect.width() * 0.21
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawEllipse(center, radius, radius)
+        pen = QPen(color, 1.35)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        inner = radius + 1.5
+        outer = rect.width() / 2.0 - 0.3
+        for index in range(8):
+            angle = math.radians(index * 45.0)
+            cos_a, sin_a = math.cos(angle), math.sin(angle)
+            painter.drawLine(
+                QPointF(center.x() + cos_a * inner, center.y() + sin_a * inner),
+                QPointF(center.x() + cos_a * outer, center.y() + sin_a * outer),
+            )
+        painter.restore()
+
+    @staticmethod
+    def _draw_moon(painter: QPainter, rect: QRectF, color: QColor) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        outer = QPainterPath()
+        outer.addEllipse(rect.adjusted(0.6, 0.4, -0.8, -0.4))
+        cut = QPainterPath()
+        cut.addEllipse(rect.translated(rect.width() * 0.42, -rect.height() * 0.30))
+        crescent = outer.subtracted(cut)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawPath(crescent)
+        painter.restore()
 
 
 # ------------------------------------------------------------------ 图标导航轨
 
 
 class IconRail(QWidget):
-    """76px 图标轨：每个工具一个 60×58 的图标 + 短标签，选中项青绿竖条。"""
+    """76px 图标轨：每个工具一个 60×58 的图标 + 短标签，选中项青绿竖条。
+
+    最下方（左下角）固定放主题开关，不用进菜单就能切白天 / 黑夜。
+    """
 
     chosen = Signal(str)
 
@@ -211,7 +397,7 @@ class IconRail(QWidget):
     ITEM_X = 8
     ITEM_GAP = 4
     TOP_PAD = 10
-    BOTTOM_PAD = 12
+    BOTTOM_PAD = 68  # 12 底边距 + 46 开关 + 10 间隔
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -236,6 +422,9 @@ class IconRail(QWidget):
             spec.key: spec.summary for spec in (*app_mod.TOOLS, *app_mod.SYSTEM_TOOLS)
         }
 
+        self.theme_switch = ThemeSwitch(self)
+        self.theme_switch.move((self.WIDTH - self.theme_switch.width()) // 2, 0)
+
     # ---- 坐标 ----
     def _main_rect(self, index: int) -> QRectF:
         y = self.TOP_PAD + index * (self.ITEM_H + self.ITEM_GAP)
@@ -257,6 +446,18 @@ class IconRail(QWidget):
             if rect.contains(pos):
                 return key
         return None
+
+    # ---- 布局 ----
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self.theme_switch.move(
+            (self.WIDTH - self.theme_switch.width()) // 2,
+            self.height() - 12 - self.theme_switch.height(),
+        )
+
+    def refresh_theme(self) -> None:
+        self.update()
+        self.theme_switch.update()
 
     # ---- 交互 ----
     def select_key(self, key: str) -> None:
@@ -291,6 +492,7 @@ class IconRail(QWidget):
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         if self._hover is not None:
             self._hover = None
+            self.setToolTip("")
             self.update()
         super().leaveEvent(event)
 
@@ -312,26 +514,128 @@ class IconRail(QWidget):
 
         if active:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(70, 211, 182, 28))
+            painter.setBrush(theme.qc("RAIL_ACTIVE_BG"))
             painter.drawRoundedRect(rect, 8, 8)
             painter.setBrush(QColor(theme.TEAL))
             painter.drawRoundedRect(QRectF(0, rect.top() + 14, 3.4, 30), 1.7, 1.7)
         elif hover:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 10))
+            painter.setBrush(theme.qc("RAIL_HOVER_BG"))
             painter.drawRoundedRect(rect, 8, 8)
 
-        color = "#66E1C9" if active else ("#B6C8D8" if hover else "#7F93A7")
-        renderer = nav_renderer(key, color)
+        # SVG 图标颜色用具体色值做缓存键，这里直接取最接近的十六进制色
+        icon_color = (
+            theme.RAIL_ACTIVE_INK if active else (theme.RAIL_HOVER_INK if hover else theme.RAIL_INK)
+        )
+        renderer = nav_renderer(key, icon_color)
         icon_rect = QRectF(rect.center().x() - 10.5, rect.top() + 10, 21, 21)
         renderer.render(painter, icon_rect)
 
         font = theme.ui_font(10, 600 if active else 400)
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.2)
         painter.setFont(font)
-        painter.setPen(QColor(color))
+        painter.setPen(QColor(icon_color))
         text_rect = QRectF(rect.left(), rect.top() + 35, rect.width(), 15)
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, NAV_LABELS.get(key, key))
+        painter.drawText(
+            text_rect,
+            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+            NAV_LABELS.get(key, key),
+        )
+
+
+# ------------------------------------------------------------------ 可调宽分隔条
+
+
+class _GripHandle(QSplitterHandle):
+    """内容区 / 终端之间的竖向分隔条：细线 + 中央握把，悬停或拖动时亮青绿。"""
+
+    def __init__(self, orientation: Qt.Orientation, parent: QSplitter) -> None:
+        super().__init__(orientation, parent)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+        self.setToolTip(
+            f"拖动调整内容区与{getattr(parent, 'other_name', '终端')}的宽度比例 · 双击恢复默认"
+        )
+        self._hover = False
+        self._pressed = False
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton:
+            splitter = self.splitter()
+            if isinstance(splitter, GripSplitter):
+                splitter.reset_requested.emit()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        width = float(self.width())
+        height = float(self.height())
+        center_x = width / 2.0
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(theme.qc("SPLIT_HANDLE"))
+        painter.drawRect(QRectF(center_x - 0.5, 0.0, 1.0, height))
+
+        active = self._hover or self._pressed
+        grip_h = 46.0 if active else 38.0
+        grip_w = 4.0 if active else 3.0
+        painter.setBrush(theme.qc("SPLIT_HANDLE_HOVER") if active else theme.qc("SPLIT_HANDLE"))
+        painter.drawRoundedRect(
+            QRectF(center_x - grip_w / 2.0, (height - grip_h) / 2.0, grip_w, grip_h),
+            grip_w / 2.0,
+            grip_w / 2.0,
+        )
+        painter.end()
+
+
+class GripSplitter(QSplitter):
+    """带动手把的分隔器；双击分隔条发 reset_requested。"""
+
+    reset_requested = Signal()
+
+    def __init__(
+        self,
+        orientation: Qt.Orientation = Qt.Orientation.Horizontal,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(orientation, parent)
+        self.setHandleWidth(7)
+        self.setChildrenCollapsible(False)
+        self.other_name = "终端"
+
+    def createHandle(self) -> QSplitterHandle:  # noqa: N802 - Qt 命名
+        return _GripHandle(self.orientation(), self)
+
+    def refresh_theme(self) -> None:
+        for index in range(1, self.count()):
+            handle = self.handle(index)
+            if handle is not None:
+                handle.update()
 
 
 # ------------------------------------------------------------------ 指标条
@@ -350,6 +654,7 @@ class MetricStrip(QFrame):
         layout.setSpacing(0)
 
         self._values: dict[str, QLabel] = {}
+        self._tones: dict[str, str] = {}
         for index, (key, caption) in enumerate(specs):
             if index:
                 divider = QFrame(self)
@@ -372,18 +677,29 @@ class MetricStrip(QFrame):
             layout.addWidget(cell)
             self._values[key] = value
 
+    def _apply_tone(self, key: str) -> None:
+        label = self._values.get(key)
+        if label is None:
+            return
+        colors = {
+            "ok": theme.METRIC_OK,
+            "wait": theme.METRIC_WAIT,
+            "dim": theme.METRIC_DIM,
+        }
+        color = colors.get(self._tones.get(key, ""), theme.METRIC_VALUE)
+        label.setStyleSheet(f"color: {color};")
+
     def set_value(self, key: str, text: str, tone: str = "") -> None:
         label = self._values.get(key)
         if label is None:
             return
         label.setText(text)
-        colors = {
-            "ok": theme.TEAL,
-            "wait": theme.AMBER,
-            "dim": "#8A9EB2",
-        }
-        color = colors.get(tone, "#E1EBF4")
-        label.setStyleSheet(f"color: {color};")
+        self._tones[key] = tone
+        self._apply_tone(key)
+
+    def refresh_theme(self) -> None:
+        for key in self._values:
+            self._apply_tone(key)
 
 
 # ------------------------------------------------------------------ 目录字段
@@ -433,13 +749,39 @@ class FieldBox(QFrame):
 
 # ------------------------------------------------------------------ 运行步骤面板
 
-STEP_TONES: dict[str, tuple[str, str, str, str, str]] = {
-    # tone: (图标字符, 图标字色, 图标描边, 图标底色, 右侧标签色)
-    "done": ("✓", theme.TEAL, "rgba(70,211,182,0.35)", "rgba(70,211,182,0.09)", "#6E9E93"),
-    "attention": ("!", theme.AMBER, "rgba(242,182,90,0.4)", "rgba(242,182,90,0.09)", theme.AMBER),
-    "idle": ("→", "#63778A", "#2A3B4D", "transparent", "#8A9DB0"),
-    "running": ("…", theme.BLUE, "rgba(127,176,255,0.4)", "rgba(127,176,255,0.09)", theme.BLUE),
-}
+
+def step_tones() -> dict[str, tuple[str, str, str, str, str]]:
+    """tone: (图标字符, 图标字色, 图标描边, 图标底色, 右侧标签色)。"""
+    return {
+        "done": (
+            "✓",
+            theme.TEAL,
+            theme.STEP_DONE_BORDER,
+            theme.STEP_DONE_FILL,
+            theme.STEP_TAG_DONE,
+        ),
+        "attention": (
+            "!",
+            theme.AMBER,
+            theme.STEP_ATTN_BORDER,
+            theme.STEP_ATTN_FILL,
+            theme.STEP_TAG_ATTN,
+        ),
+        "idle": (
+            "→",
+            theme.STEP_IDLE_INK,
+            theme.STEP_IDLE_BORDER,
+            "transparent",
+            theme.STEP_TAG_IDLE,
+        ),
+        "running": (
+            "…",
+            theme.BLUE,
+            theme.STEP_RUN_BORDER,
+            theme.STEP_RUN_FILL,
+            theme.STEP_TAG_RUN,
+        ),
+    }
 
 
 class StepCard(QFrame):
@@ -449,6 +791,7 @@ class StepCard(QFrame):
         super().__init__(parent)
         self.setObjectName("stepCard")
         self.setFixedHeight(40)
+        self._state: tuple[str, str, str, str] = ("", "", "idle", "")
 
         self.icon = QLabel("→", self)
         self.icon.setFixedSize(18, 18)
@@ -475,7 +818,15 @@ class StepCard(QFrame):
         self.update_step("", "", "idle", "")
 
     def update_step(self, title: str, detail: str = "", tone: str = "idle", tag: str = "") -> None:
-        glyph, ink, border, fill, tag_color = STEP_TONES.get(tone, STEP_TONES["idle"])
+        self._state = (title, detail, tone, tag)
+        self._apply_state()
+
+    def refresh_theme(self) -> None:
+        self._apply_state()
+
+    def _apply_state(self) -> None:
+        title, detail, tone, tag = self._state
+        glyph, ink, border, fill, tag_color = step_tones().get(tone, step_tones()["idle"])
         self.icon.setText(glyph)
         self.icon.setStyleSheet(
             "QLabel {"
@@ -484,10 +835,12 @@ class StepCard(QFrame):
             "}"
         )
         detail_html = (
-            f" <span style='color:#8A9EB2'>{html.escape(detail)}</span>" if detail else ""
+            f" <span style='color:{theme.STEP_DETAIL}'>{html.escape(detail)}</span>"
+            if detail
+            else ""
         )
         self.label.setText(
-            f"<b style='color:#E8F0F6'>{html.escape(title)}</b>{detail_html}"
+            f"<b style='color:{theme.TEXT}'>{html.escape(title)}</b>{detail_html}"
         )
         self.label.setToolTip(f"{title} {detail}".strip())
         self.tag.setText(tag)
@@ -505,6 +858,7 @@ class RunPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("runPane")
+        self._tip_text = self.TIP_DEFAULT
 
         self.title = QLabel("本次运行 / RUN", self)
         self.title.setObjectName("runTitle")
@@ -562,9 +916,10 @@ class RunPanel(QWidget):
                 spec.get("tag", ""),
             )
         if state.get("tip"):
-            self.tip.setText(state["tip"])
+            self._tip_text = state["tip"]
         else:
-            self.tip.setText(self.TIP_DEFAULT)
+            self._tip_text = self.TIP_DEFAULT
+        self.tip.setText(self._tip_text)
 
     def set_overview(self, title: str, detail: str = "等待操作") -> None:
         self.set_state(
@@ -575,6 +930,11 @@ class RunPanel(QWidget):
                 ],
             }
         )
+
+    def refresh_theme(self) -> None:
+        for card in self._cards:
+            card.refresh_theme()
+        self.update()
 
 
 # ------------------------------------------------------------------ 表格状态列委托

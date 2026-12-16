@@ -1,7 +1,8 @@
 """主窗口（夜航 · 剪辑台）：顶栏 / 左侧图标轨 / 中央工作区 / 右侧终端坞。
 
-工作区用 QStackedWidget 切换各工具页；右侧终端坞固定 348px：
-上半是命令终端（界面动作的等价命令都回显在这里），下半是「本次运行」步骤面板。
+工作区用 QStackedWidget 切换各工具页；内容区与右侧终端坞之间是一条可拖动的
+分隔条（GripSplitter），宽度比例随窗口大小保持并把终端宽度记在配置里。
+左下角的主题开关在黑夜 / 白天两套样式间切换。
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from .rename_view import RenameView
 from .settings_view import SettingsView
 from .split_view import SplitView
 from .subcheck_view import SubcheckView
-from .widgets import IconRail, RunPanel, TopBar
+from .widgets import GripSplitter, IconRail, RunPanel, TopBar
 
 # key -> (面包屑序号, 标题)
 TOOL_CRUMBS: dict[str, tuple[str, str]] = {
@@ -49,6 +50,11 @@ TOOL_CRUMBS: dict[str, tuple[str, str]] = {
 
 
 class MainWindow(QMainWindow):
+    DOCK_DEFAULT = 348
+    DOCK_MIN = 300
+    DOCK_MAX = 680
+    CONTENT_MIN = 560
+
     def __init__(self) -> None:
         super().__init__()
         self.cfg = config_mod.Config.load()
@@ -74,7 +80,8 @@ class MainWindow(QMainWindow):
         self.settings_view = SettingsView(self.cfg, self.console, self)
 
         self.stack = QStackedWidget(self)
-        for page in (
+        self.stack.setMinimumWidth(self.CONTENT_MIN)
+        self._views: tuple[QWidget, ...] = (
             self.rename_view,
             self.ainame_view,
             self.split_view,
@@ -82,7 +89,8 @@ class MainWindow(QMainWindow):
             self.cleanup_view,
             self.anime_view,
             self.settings_view,
-        ):
+        )
+        for page in self._views:
             self.stack.addWidget(page)
         self.stack.setCurrentWidget(self.rename_view)
 
@@ -111,12 +119,30 @@ class MainWindow(QMainWindow):
         self.dock = QWidget(self)
         self.dock.setObjectName("dock")
         self.dock.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.dock.setFixedWidth(348)
+        self.dock.setMinimumWidth(self.DOCK_MIN)
+        self.dock.setMaximumWidth(self.DOCK_MAX)
         dock_layout = QVBoxLayout(self.dock)
         dock_layout.setContentsMargins(0, 0, 0, 0)
         dock_layout.setSpacing(0)
         dock_layout.addWidget(self._build_dock_head())
         dock_layout.addWidget(self.dock_split, 1)
+
+        # ---------------- 内容区 + 终端坞：可拖动调宽 ----------------
+        self.body_split = GripSplitter(Qt.Orientation.Horizontal, self)
+        self.body_split.setObjectName("bodySplit")
+        self.body_split.other_name = "终端"
+        self.body_split.addWidget(self.stack)
+        self.body_split.addWidget(self.dock)
+        self.body_split.setStretchFactor(0, 1)
+        self.body_split.setStretchFactor(1, 0)
+        self.body_split.setCollapsible(0, False)
+        self.body_split.setCollapsible(1, False)
+        self.body_split.reset_requested.connect(self._reset_dock_width)
+        self._dock_width = self._clamp_dock_width(
+            int(getattr(self.cfg, "dock_width", self.DOCK_DEFAULT) or self.DOCK_DEFAULT)
+        )
+        self._dock_restored = False
+        self.body_split.setSizes([1440 - IconRail.WIDTH - self._dock_width, self._dock_width])
 
         # ---------------- 总装 ----------------
         body = QWidget(self)
@@ -124,8 +150,7 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
         row.addWidget(self.rail, 0)
-        row.addWidget(self.stack, 1)
-        row.addWidget(self.dock, 0)
+        row.addWidget(self.body_split, 1)
 
         root = QWidget(self)
         column = QVBoxLayout(root)
@@ -135,6 +160,15 @@ class MainWindow(QMainWindow):
         column.addWidget(body, 1)
         self.setCentralWidget(root)
 
+        # ---------------- 主题开关（左下角） ----------------
+        self.theme_switch = self.rail.theme_switch
+        self._mode = "light" if getattr(self.cfg, "ui_mode", "dark") == "light" else "dark"
+        self.theme_switch.sync_state(self._mode == "light")
+        if theme.current_mode() != self._mode:
+            theme.set_mode(self._mode)
+            self._refresh_theme_all()
+        self.theme_switch.toggled.connect(self._on_switch_toggled)
+
         # ---------------- 快捷键与开场白 ----------------
         shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
         shortcut.activated.connect(self.console.focus_input)
@@ -142,6 +176,8 @@ class MainWindow(QMainWindow):
         self.console.write(f"minxi_tool {__version__} · 命令行与界面共用同一内核", "muted")
         self.console.write("输入 help 查看用法，Ctrl+K 聚焦终端", "muted")
         self._on_tool("rename")
+
+    # ------------------------------------------------------------------ 布局
 
     def _build_dock_head(self) -> QWidget:
         head = QWidget(self.dock)
@@ -152,9 +188,9 @@ class MainWindow(QMainWindow):
         title = QLabel("命令终端", head)
         title.setObjectName("dockTitle")
 
-        live = QLabel("<span style='color:#5E9E92'>●</span>&nbsp;实时回显", head)
-        live.setObjectName("dockLive")
-        live.setTextFormat(Qt.TextFormat.RichText)
+        self.live_label = QLabel(head)
+        self.live_label.setObjectName("dockLive")
+        self.live_label.setTextFormat(Qt.TextFormat.RichText)
 
         kbd = QLabel("Ctrl+K", head)
         kbd.setObjectName("dockKbd")
@@ -164,10 +200,87 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(14, 0, 14, 0)
         layout.setSpacing(8)
         layout.addWidget(title)
-        layout.addWidget(live)
+        layout.addWidget(self.live_label)
         layout.addStretch(1)
         layout.addWidget(kbd)
+        self._refresh_dock_head()
         return head
+
+    def _refresh_dock_head(self) -> None:
+        self.live_label.setText(
+            f"<span style='color:{theme.DOCK_LIVE_DOT}'>●</span>&nbsp;实时回显"
+        )
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        if not self._dock_restored:
+            self._dock_restored = True
+            self._apply_dock_width(self._dock_width)
+
+    def _clamp_dock_width(self, width: int) -> int:
+        return max(self.DOCK_MIN, min(self.DOCK_MAX, int(width)))
+
+    def _splitter_total(self) -> int:
+        sizes = self.body_split.sizes()
+        total = sum(sizes) if sizes else 0
+        if total <= 0:
+            total = max(self.width(), 1440) - IconRail.WIDTH
+        return total
+
+    def _apply_dock_width(self, width: int) -> None:
+        total = self._splitter_total()
+        if total <= 0:
+            return
+        maximum = max(self.DOCK_MIN, min(self.DOCK_MAX, total - self.CONTENT_MIN))
+        dock_w = max(self.DOCK_MIN, min(maximum, int(width)))
+        self.body_split.setSizes([total - dock_w, dock_w])
+
+    def _reset_dock_width(self) -> None:
+        self._apply_dock_width(self.DOCK_DEFAULT)
+        self._dock_width = self.DOCK_DEFAULT
+        self.cfg.dock_width = self.DOCK_DEFAULT
+
+    def dock_width(self) -> int:
+        sizes = self.body_split.sizes()
+        return int(sizes[1]) if len(sizes) >= 2 else self.dock.width()
+
+    # ------------------------------------------------------------------ 主题
+
+    def _on_switch_toggled(self, checked: bool) -> None:
+        self.set_ui_mode("light" if checked else "dark")
+
+    def set_ui_mode(self, mode: str) -> None:
+        """切换白天 / 黑夜模式：重刷全局样式与各页已渲染的颜色。"""
+        mode = "light" if mode == "light" else "dark"
+        if mode == self._mode:
+            self.theme_switch.sync_state(mode == "light")
+            return
+        self._mode = mode
+        self.cfg.ui_mode = mode
+        theme.set_mode(mode)
+        self.theme_switch.sync_state(mode == "light")
+        self._refresh_theme_all()
+        self.console.write(f"界面已切换为{theme.MODES_LABEL[mode]}", "muted")
+        try:
+            self.cfg.save()
+        except OSError:
+            pass
+
+    def toggle_theme(self) -> None:
+        self.set_ui_mode("light" if self._mode == "dark" else "dark")
+
+    def _refresh_theme_all(self) -> None:
+        self.topbar.refresh_theme()
+        self.rail.refresh_theme()
+        self._refresh_dock_head()
+        self.body_split.refresh_theme()
+        self.console.refresh_theme()
+        self.run_panel.refresh_theme()
+        for view in self._views:
+            refresh = getattr(view, "refresh_theme", None)
+            if callable(refresh):
+                refresh()
+        self.update()
 
     # ------------------------------------------------------------------ 导航
 
@@ -234,6 +347,10 @@ class MainWindow(QMainWindow):
         sizes = self.dock_split.sizes()
         if sizes:
             self.cfg.console_height = max(80, sizes[0])
+        dock_sizes = self.body_split.sizes()
+        if len(dock_sizes) >= 2:
+            self.cfg.dock_width = max(self.DOCK_MIN, int(dock_sizes[1]))
+        self.cfg.ui_mode = self._mode
         try:
             self.anime_view.shutdown()
         except Exception:  # noqa: BLE001 - 退出时别因为下载线程卡住关窗
@@ -248,7 +365,12 @@ class MainWindow(QMainWindow):
 def run_gui(argv: list[str] | None = None) -> int:
     QApplication.setApplicationName("minxi_tool")
     qapp = QApplication(sys.argv[:1])
-    theme.apply_theme(qapp)
+    mode = "dark"
+    try:
+        mode = getattr(config_mod.Config.load(), "ui_mode", "dark")
+    except Exception:  # noqa: BLE001 - 配置坏了也要能打开界面
+        mode = "dark"
+    theme.apply_theme(qapp, mode)
     window = MainWindow()
     window.show()
     return qapp.exec()

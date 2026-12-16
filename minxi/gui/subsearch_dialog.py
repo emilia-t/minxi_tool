@@ -16,7 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -45,7 +45,6 @@ WIDTHS = (128, None, 250, 96)
 ROW_HEIGHT = 30
 
 # 标题里明确写了「外挂」的行用绿色标出来，扫一眼就知道该选哪条
-COLOR_GOOD = theme.Q_OK
 
 
 class SubsearchDialog(QDialog):
@@ -121,7 +120,7 @@ class SubsearchDialog(QDialog):
             f"补齐范围：这组共 {len(self.videos)} 个视频，只有集号对得上的才会写入",
             self,
         )
-        self.scope.setStyleSheet("color: palette(mid);")
+        self.scope.setProperty("role", "hint")
 
         # --- 结果表 ---
         self.table = QTableWidget(0, len(COLUMNS), self)
@@ -174,7 +173,7 @@ class SubsearchDialog(QDialog):
 
         self.status = QLabel("输入关键词后点「搜索」。伪射手给字幕文件，动漫花园给种子。", self)
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: palette(mid);")
+        self.status.setProperty("role", "hint")
 
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
@@ -265,7 +264,7 @@ class SubsearchDialog(QDialog):
             spec = subsearch.provider_of(hit.provider)
             source = QTableWidgetItem(spec.label if spec else hit.provider)
             if hit.subtitle_hint:
-                source.setForeground(COLOR_GOOD)
+                source.setForeground(theme.qc("ok"))
             self.table.setItem(row, 0, source)
 
             title = QTableWidgetItem(hit.title)
@@ -281,6 +280,10 @@ class SubsearchDialog(QDialog):
         self._update_buttons()
 
     # ------------------------------------------------------------------ 动作
+
+    def refresh_theme(self) -> None:
+        if self._hits:
+            self._fill_table()
 
     def _selected_hit(self) -> subsearch.Hit | None:
         row = self.table.currentRow()

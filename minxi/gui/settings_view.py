@@ -51,7 +51,7 @@ def _section(title: str, parent: QWidget) -> QLabel:
 
 def _hint(text: str, parent: QWidget) -> QLabel:
     label = QLabel(text, parent)
-    label.setStyleSheet("color: palette(mid);")
+    label.setProperty("role", "hint")
     label.setWordWrap(True)
     return label
 
@@ -60,8 +60,8 @@ def _rule(parent: QWidget) -> QFrame:
     line = QFrame(parent)
     line.setFrameShape(QFrame.HLine)
     line.setFrameShadow(QFrame.Plain)
+    line.setObjectName("ruleLine")
     line.setFixedHeight(1)
-    line.setStyleSheet("color: #1F2C3A; background: #1F2C3A; border: none;")
     return line
 
 
@@ -226,12 +226,8 @@ class SettingsView(QWidget):
         )
 
         self.restart_hint = QLabel("", body)
+        self.restart_hint.setObjectName("restartHint")
         self.restart_hint.setWordWrap(True)
-        self.restart_hint.setStyleSheet(
-            f"color: {theme.AMBER}; background: rgba(242,182,90,0.10);"
-            " border: 1px solid rgba(242,182,90,0.35); border-radius: 6px;"
-            " padding: 7px 10px;"
-        )
         self.restart_hint.hide()
         layout.addWidget(self.restart_hint)
 
@@ -369,12 +365,14 @@ class SettingsView(QWidget):
         actions.addStretch(1)
         layout.addLayout(actions)
 
+        self._status_level = ""
+        self._bt_level = ""
         self.status = QLabel("", body)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
         self.path_note = QLabel("", body)
-        self.path_note.setStyleSheet("color: palette(mid);")
+        self.path_note.setProperty("role", "hint")
         self.path_note.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.path_note.setWordWrap(True)
         layout.addWidget(self.path_note)
@@ -454,10 +452,18 @@ class SettingsView(QWidget):
         label = {"env": "环境变量", "pointer": "指针文件", "default": "默认位置"}[source]
         self.path_note.setText(f"当前配置文件（{label}）：{config_mod.config_path()}")
 
+    def _apply_status(self) -> None:
+        colors = {
+            "ok": theme.OK_INK,
+            "warn": theme.AMBER,
+            "error": theme.ERROR_INK,
+            "": theme.MUTED_INK,
+        }
+        self.status.setStyleSheet(f"color: {colors.get(self._status_level, theme.MUTED_INK)};")
+
     def _set_status(self, text: str, level: str) -> None:
-        colors = {"ok": "#55D2B7", "warn": theme.AMBER, "error": "#FF8585", "": "palette(mid)"}
-        color = colors.get(level, "palette(mid)")
-        self.status.setStyleSheet(f"color: {color};")
+        self._status_level = level
+        self._apply_status()
         self.status.setText(text)
 
     def _toggle_key(self, show: bool) -> None:
@@ -541,10 +547,26 @@ class SettingsView(QWidget):
         self._set_bt_status(probe.text(), "ok" if probe.ok else "warn")
         return probe
 
+    def _apply_bt_status(self) -> None:
+        colors = {
+            "ok": theme.OK_INK,
+            "warn": theme.AMBER,
+            "error": theme.ERROR_INK,
+            "": theme.MUTED_INK,
+        }
+        self.bt_status.setStyleSheet(
+            f"color: {colors.get(self._bt_level, theme.MUTED_INK)};"
+        )
+
     def _set_bt_status(self, text: str, level: str) -> None:
-        colors = {"ok": "#55D2B7", "warn": theme.AMBER, "error": "#FF8585", "": "palette(mid)"}
-        self.bt_status.setStyleSheet(f"color: {colors.get(level, 'palette(mid)')};")
+        self._bt_level = level
+        self._apply_bt_status()
         self.bt_status.setText(text)
+
+    def refresh_theme(self) -> None:
+        """白天 / 黑夜切换后：重刷状态文字颜色。"""
+        self._apply_status()
+        self._apply_bt_status()
 
     def _on_engine_changed(self, _index: int) -> None:
         engine = btclient.normalize_engine(self.engine_combo.currentData())

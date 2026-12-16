@@ -44,17 +44,6 @@ from .console import ConsoleWidget
 from .task import Task
 from .widgets import FieldBox, MetricStrip, StatusDelegate, legend_chip, set_variant
 
-COLOR_RULE = theme.Q_RULE
-COLOR_AI = theme.Q_AI
-COLOR_PENDING = theme.Q_PENDING
-COLOR_APPLIED = theme.Q_APPLIED
-
-COLOR_SRC = QColor("#B7C8D8")
-COLOR_TGT = QColor("#EEF5FB")
-COLOR_TGT_EMPTY = QColor("#63778A")
-COLOR_WHY = QColor("#8FA2B5")
-COLOR_PENDING_BG = QColor(242, 182, 90, 16)
-
 COL_STATUS = 86
 COL_REASON = 158
 
@@ -224,13 +213,9 @@ class RenameView(QWidget):
         panel_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         panel_bar.setFixedHeight(34)
         panel_title = QLabel("配对预览", panel_bar)
-        panel_title.setStyleSheet(
-            "color: #B4C4D3; font-size: 11.8px; font-weight: 600;"
-        )
+        panel_title.setObjectName("panelTitle")
         self.count_label = QLabel("0 条", panel_bar)
-        self.count_label.setStyleSheet(
-            "color: #71859A; font-family: 'Cascadia Mono', Consolas; font-size: 10.5px;"
-        )
+        self.count_label.setObjectName("panelCount")
         self.legend_rule = legend_chip(theme.TEAL, "规则 0")
         self.legend_ai = legend_chip(theme.BLUE, "AI 0")
         self.legend_wait = legend_chip(theme.AMBER, "待定 0")
@@ -251,11 +236,11 @@ class RenameView(QWidget):
         footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         footer.setFixedHeight(32)
         self.summary = QLabel("尚未扫描", footer)
-        self.summary.setStyleSheet("color: #90A3B6; font-size: 11.5px;")
+        self.summary.setObjectName("summaryText")
         self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.summary.setWordWrap(False)
         foot_note = QLabel("待定项不会被执行改名", footer)
-        foot_note.setStyleSheet("color: #8A9EB2; font-size: 11.2px;")
+        foot_note.setObjectName("footNote")
         footer_layout = QHBoxLayout(footer)
         footer_layout.setContentsMargins(12, 0, 12, 0)
         footer_layout.setSpacing(10)
@@ -291,13 +276,9 @@ class RenameView(QWidget):
         column_layout.setSpacing(6)
 
         label = QLabel(caption, column)
-        label.setStyleSheet("color: #BECDDC; font-size: 11.5px; font-weight: 500;")
+        label.setObjectName("fieldCaption")
         ext = QLabel(badge, column)
-        ext.setStyleSheet(
-            "color: #8DBBFF; background: rgba(127,176,255,0.09);"
-            " border: 1px solid rgba(127,176,255,0.18); border-radius: 4px;"
-            " padding: 1px 6px; font-family: 'Cascadia Mono', Consolas; font-size: 9.5px;"
-        )
+        ext.setObjectName("extBadge")
         caption_row = QHBoxLayout()
         caption_row.setContentsMargins(0, 0, 0, 0)
         caption_row.setSpacing(6)
@@ -704,16 +685,16 @@ class RenameView(QWidget):
             else:
                 counts["rule"] += 1
             if self._applied:
-                status, color = "已改名", COLOR_APPLIED
+                status, color = "已改名", theme.qc("applied")
             elif pair.by_llm:
-                status, color = "AI", COLOR_AI
+                status, color = "AI", theme.qc("ai")
             else:
-                status, color = "规则", COLOR_RULE
+                status, color = "规则", theme.qc("rule")
             self._add_row(status, color, pair.sub.path, pair.target, pair.reason)
 
         for path, reason in run.result.unmatched:
             counts["pending"] += 1
-            self._add_row("待定", COLOR_PENDING, path, None, reason, pending=True)
+            self._add_row("待定", theme.qc("pending"), path, None, reason, pending=True)
 
         self._counts = counts
         self._relayout_table()
@@ -743,26 +724,27 @@ class RenameView(QWidget):
 
         sub_item = QTableWidgetItem(sub.name)
         sub_item.setFont(mono)
-        sub_item.setForeground(COLOR_SRC)
+        sub_item.setForeground(theme.qc("src"))
         sub_item.setToolTip(str(sub))
 
         target_item = QTableWidgetItem(target.name if target else "—")
         target_item.setFont(mono)
         if target:
-            target_item.setForeground(COLOR_TGT)
+            target_item.setForeground(theme.qc("tgt"))
             target_item.setToolTip(str(target))
         else:
-            target_item.setForeground(COLOR_TGT_EMPTY)
+            target_item.setForeground(theme.qc("tgt_empty"))
 
         reason_item = QTableWidgetItem(reason)
         reason_item.setFont(sans)
-        reason_item.setForeground(COLOR_WHY)
+        reason_item.setForeground(theme.qc("why"))
         reason_item.setToolTip(reason)
 
         items = (status_item, sub_item, target_item, reason_item)
         if pending:
+            pending_bg = theme.qc("pending_bg")
             for item in items:
-                item.setBackground(COLOR_PENDING_BG)
+                item.setBackground(pending_bg)
         for column, item in enumerate(items):
             self.table.setItem(row, column, item)
 
@@ -782,6 +764,10 @@ class RenameView(QWidget):
             f"{run.pending:02d}",
             "wait" if run.pending else "dim",
         )
+
+    def refresh_theme(self) -> None:
+        """白天 / 黑夜切换后：按当前令牌把预览表的颜色重铺一遍。"""
+        self._fill_table()
 
     def _update_legend(self) -> None:
         counts = self._counts if self._run is not None else {"rule": 0, "ai": 0, "pending": 0}

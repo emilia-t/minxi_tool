@@ -48,12 +48,6 @@ from .console import ConsoleWidget
 from .task import Task
 from .widgets import page_header, set_variant
 
-COLOR_READY = theme.Q_AI
-COLOR_DONE = theme.Q_OK
-COLOR_IDLE = theme.Q_IDLE
-COLOR_PENDING = theme.Q_PENDING
-COLOR_BAD = theme.Q_BAD
-
 HISTORY_LIMIT = 30
 PREVIEW_ROWS = 500
 TYPE_ITEM_HEIGHT = 22
@@ -163,21 +157,16 @@ class _NameDiffDelegate(QStyledItemDelegate):
         painter.restore()
 
 
-def _diff_colors(palette: QPalette, selected: bool) -> dict[str, tuple[QColor, QColor | None]]:
+def _diff_colors(palette: QPalette | None, selected: bool) -> dict[str, tuple[QColor, QColor | None]]:
     """新增 / 删除片段的前景与背景色。（选中行不铺背景，免得和选中色打架）"""
     if selected:
         return {
-            airename.DIFF_ADD: (QColor("#d9ffe8"), None),
-            airename.DIFF_DEL: (QColor("#ffdcdc"), None),
-        }
-    if palette.color(QPalette.Window).lightness() < 128:
-        return {
-            airename.DIFF_ADD: (QColor("#a9f3c6"), QColor(46, 160, 100, 100)),
-            airename.DIFF_DEL: (QColor("#ffc4c4"), QColor(200, 80, 80, 100)),
+            airename.DIFF_ADD: (theme.qc("DIFF_SEL_ADD"), None),
+            airename.DIFF_DEL: (theme.qc("DIFF_SEL_DEL"), None),
         }
     return {
-        airename.DIFF_ADD: (QColor("#0d5c34"), QColor(120, 205, 155, 95)),
-        airename.DIFF_DEL: (QColor("#8f2626"), QColor(240, 150, 150, 95)),
+        airename.DIFF_ADD: (theme.qc("DIFF_ADD_FG"), theme.qc("DIFF_ADD_BG")),
+        airename.DIFF_DEL: (theme.qc("DIFF_DEL_FG"), theme.qc("DIFF_DEL_BG")),
     }
 
 
@@ -333,7 +322,7 @@ class AiRenameView(QWidget):
             "只改文件名，不动内容、不换位置。",
             self,
         )
-        hint.setStyleSheet("color: palette(mid);")
+        hint.setProperty("role", "hint")
         hint.setWordWrap(True)
 
         # --- 已选文件 / 目录 ---
@@ -347,7 +336,7 @@ class AiRenameView(QWidget):
 
         # --- 扫描出的文件类型：勾选的才参与改名 ---
         self.types_caption = QLabel("文件类型：添加文件或目录后自动扫描", self)
-        self.types_caption.setStyleSheet("color: palette(mid);")
+        self.types_caption.setProperty("role", "hint")
         self.types_caption.setWordWrap(True)
 
         self.types_all_btn = QToolButton(self)
@@ -404,7 +393,7 @@ class AiRenameView(QWidget):
         self.need_edit.returnPressed.connect(self.analyze_now)
 
         self.counter = QLabel(f"0/{airename.MAX_NEED_LEN}", self)
-        self.counter.setStyleSheet("color: palette(mid);")
+        self.counter.setStyleSheet(f"color: {theme.MUTED_INK};")
         self.counter.setToolTip(f"需求最多 {airename.MAX_NEED_LEN} 字")
         self.counter.setMinimumWidth(38)
 
@@ -434,7 +423,7 @@ class AiRenameView(QWidget):
         history_caption = QLabel(
             f"历史需求（点一下填回输入框，最多保留 {HISTORY_LIMIT} 条）", self
         )
-        history_caption.setStyleSheet("color: palette(mid);")
+        history_caption.setProperty("role", "hint")
 
         self.history = QListWidget(self)
         self.history.setObjectName("history")
@@ -477,12 +466,12 @@ class AiRenameView(QWidget):
         )
 
         self.summary = QLabel("还没有添加文件", self)
-        self.summary.setStyleSheet("color: palette(mid);")
+        self.summary.setProperty("role", "hint")
         self.summary.setWordWrap(True)
 
         # 差异配色说明：有真正的新名字时才现身
         self.legend = QLabel("旧名称红底 = 删除 / 替换掉的部分　新名称绿底 = 新增 / 替换后的部分", self)
-        self.legend.setStyleSheet("color: palette(mid);")
+        self.legend.setProperty("role", "hint")
         self.legend.setVisible(False)
 
         bottom = QHBoxLayout()
@@ -769,7 +758,7 @@ class AiRenameView(QWidget):
     def _update_counter(self, text: str) -> None:
         count = len(text)
         self.counter.setText(f"{count}/{airename.MAX_NEED_LEN}")
-        color = "palette(mid)" if count <= airename.MAX_NEED_LEN - 4 else theme.AMBER
+        color = theme.MUTED_INK if count <= airename.MAX_NEED_LEN - 4 else theme.AMBER
         self.counter.setStyleSheet(f"color: {color};")
 
     def _fill_history(self) -> None:
@@ -1051,7 +1040,7 @@ class AiRenameView(QWidget):
         self.legend.setVisible(False)
         self.table.setRowCount(0)
         for path in files[:PREVIEW_ROWS]:
-            self._add_row(path.name, "—", "待分析", COLOR_IDLE, str(path), "", "还没做 AI 分析")
+            self._add_row(path.name, "—", "待分析", theme.qc("idle"), str(path), "", "还没做 AI 分析")
         if not self._entries:
             self.summary.setText("还没有添加文件")
             return
@@ -1079,16 +1068,16 @@ class AiRenameView(QWidget):
         for proposal in plan.proposals:
             status = proposal.status
             if status == airename.STATUS_DONE:
-                color = COLOR_DONE
+                color = theme.qc("ok")
             elif status == airename.STATUS_READY:
-                color = COLOR_READY
+                color = theme.qc("ai")
             elif status in (airename.STATUS_CONFLICT, airename.STATUS_INVALID,
                             airename.STATUS_FAILED):
-                color = COLOR_BAD
+                color = theme.qc("bad")
             elif status == airename.STATUS_MISSING:
-                color = COLOR_PENDING
+                color = theme.qc("pending")
             else:
-                color = COLOR_IDLE
+                color = theme.qc("idle")
             new_name = proposal.new_name if proposal.changed else "—"
             tip = proposal.reason or proposal.detail or "与原名相同"
             if proposal.detail and proposal.reason:
@@ -1123,7 +1112,7 @@ class AiRenameView(QWidget):
         if new_tip:
             new_item.setToolTip(new_tip)
         else:
-            new_item.setForeground(self.palette().color(QPalette.Mid))
+            new_item.setForeground(theme.qc("muted_ink"))
 
         status_item = QTableWidgetItem(status)
         status_item.setForeground(color)
@@ -1143,6 +1132,14 @@ class AiRenameView(QWidget):
 
         for column, item in enumerate((old_item, new_item, status_item)):
             self.table.setItem(row, column, item)
+
+    def refresh_theme(self) -> None:
+        """白天 / 黑夜切换后：重铺计数与预览表的颜色。"""
+        self._update_counter(self.need_edit.text())
+        if self._plan is None:
+            self._refresh_preview()
+        else:
+            self._fill_table()
 
     def is_busy(self) -> bool:
         return self._busy

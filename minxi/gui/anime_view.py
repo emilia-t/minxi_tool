@@ -44,13 +44,6 @@ from .notify import TrayNotifier
 from .task import Task
 from .widgets import page_header, set_variant
 
-COLOR_OK = theme.Q_OK
-COLOR_WARN = theme.Q_WARN
-COLOR_BAD = theme.Q_BAD
-COLOR_RUN = theme.Q_RUN
-COLOR_IDLE = theme.Q_IDLE
-COLOR_EXT = theme.Q_EXT
-
 SEARCH_LIMIT = 20  # 每个来源最多取几条
 POLL_MS = 400  # 任务表轮询间隔
 
@@ -60,23 +53,26 @@ RESULT_WIDTHS: tuple[int | None, ...] = (86, None, 82, 88, 52, 64)
 TASK_COLUMNS = ("标题", "状态", "进度", "速度", "节点", "保存位置")
 TASK_WIDTHS: tuple[int | None, ...] = (None, 104, 190, 86, 48, 170)
 
-STATE_COLORS: dict[str, QColor] = {
-    bt.ST_QUEUED: COLOR_IDLE,
-    bt.ST_VERIFYING: COLOR_RUN,
-    bt.ST_CONNECTING: COLOR_RUN,
-    bt.ST_DOWNLOADING: COLOR_RUN,
-    bt.ST_PAUSED: COLOR_WARN,
-    bt.ST_CANCELLED: COLOR_IDLE,
-    bt.ST_COMPLETED: COLOR_OK,
-    bt.ST_FAILED: COLOR_BAD,
-    bt.ST_EXTERNAL: COLOR_EXT,
-    bt.ST_RETRYING: COLOR_WARN,
-}
+def state_color(state: str) -> QColor:
+    """下载任务状态 → 当前主题的语义色。"""
+    keys = {
+        bt.ST_QUEUED: "idle",
+        bt.ST_VERIFYING: "run",
+        bt.ST_CONNECTING: "run",
+        bt.ST_DOWNLOADING: "run",
+        bt.ST_PAUSED: "warn",
+        bt.ST_CANCELLED: "idle",
+        bt.ST_COMPLETED: "ok",
+        bt.ST_FAILED: "bad",
+        bt.ST_EXTERNAL: "ext",
+        bt.ST_RETRYING: "warn",
+    }
+    return theme.qc(keys.get(state, "idle"))
 
 
 def _muted(text: str, parent: QWidget) -> QLabel:
     label = QLabel(text, parent)
-    label.setStyleSheet("color: palette(mid);")
+    label.setProperty("role", "hint")
     label.setWordWrap(True)
     return label
 
@@ -146,7 +142,7 @@ class AnimeView(QWidget):
             source_row.addWidget(box)
         source_row.addStretch(1)
         hint = QLabel("中文名先试动漫花园 / 蜜柑 / ACG.RIP；Nyaa 用原名或罗马音更准", self)
-        hint.setStyleSheet("color: palette(mid);")
+        hint.setProperty("role", "hint")
         source_row.addWidget(hint)
 
         # 搜索结果表
@@ -217,7 +213,7 @@ class AnimeView(QWidget):
         open_save_btn.clicked.connect(self._open_save_dir)
 
         self.engine_label = QLabel("", self)
-        self.engine_label.setStyleSheet("color: palette(mid);")
+        self.engine_label.setProperty("role", "hint")
         self.settings_btn = QPushButton("下载设置", self)
         self.settings_btn.setToolTip("去设置页选择下载方式（内置下载器 / 比特彗星）与程序目录")
         self.settings_btn.clicked.connect(self.settings_requested.emit)
@@ -340,16 +336,16 @@ class AnimeView(QWidget):
             text = "下载方式：比特彗星"
             if probe.ok:
                 text += f"（{Path(probe.exe).name}）"
-                self.engine_label.setStyleSheet("color: palette(mid);")
+                self.engine_label.setStyleSheet(f"color: {theme.MUTED_INK};")
             else:
                 text += "（未找到程序）"
-                self.engine_label.setStyleSheet(f"color: {COLOR_WARN.name()};")
+                self.engine_label.setStyleSheet(f"color: {theme.AMBER};")
             self.engine_label.setToolTip(probe.message)
             self.engine_label.setText(text)
         else:
             self.engine_label.setText("下载方式：内置下载器")
             self.engine_label.setToolTip("由 minxi_tool 自己下载，进度 / 暂停 / 续传都在下面的任务表里")
-            self.engine_label.setStyleSheet("color: palette(mid);")
+            self.engine_label.setStyleSheet(f"color: {theme.MUTED_INK};")
         if not self.save_edit.hasFocus():
             # 用户没在编辑时跟随设置页里的保存目录
             current = self.save_edit.text().strip()
@@ -497,14 +493,14 @@ class AnimeView(QWidget):
         seeders = QTableWidgetItem(str(release.seeders) if release.seeders >= 0 else "—")
         seeders.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         if release.seeders > 0:
-            seeders.setForeground(COLOR_OK)
+            seeders.setForeground(theme.qc("ok"))
 
         mode = QTableWidgetItem(release.source_text)
         if release.source_text == "仅磁力":
-            mode.setForeground(COLOR_WARN)
+            mode.setForeground(theme.qc("warn"))
             mode.setToolTip("只有磁力链接，内置下载器不能直接处理；选比特彗星可用")
         elif release.source_text == "种子":
-            mode.setForeground(COLOR_OK)
+            mode.setForeground(theme.qc("ok"))
 
         for column, cell in enumerate((source, title, size, date, seeders, mode)):
             self.results.setItem(row, column, cell)
@@ -750,19 +746,23 @@ class AnimeView(QWidget):
                 parts.append(f"{waiting} 个等待自动重试")
             if failed:
                 parts.append(f"失败 {failed} 个（选中后点「继续」可手动重试）")
-            self._set_task_status(" · ".join(parts), COLOR_BAD if failed else COLOR_WARN)
+            self._set_task_status(
+                " · ".join(parts), theme.qc("bad") if failed else theme.qc("warn")
+            )
         else:
             done = sum(1 for item in records if item.state == bt.ST_COMPLETED)
             text = f"共 {len(records)} 个任务 · 已完成 {done} 个"
             if failed:
                 text += f" · 失败 {failed} 个（选中后点「继续」可手动重试）"
-            self._set_task_status(text, COLOR_BAD if failed else None)
+            self._set_task_status(text, theme.qc("bad") if failed else None)
         self._update_task_buttons()
 
     def _set_task_status(self, text: str, color: QColor | None) -> None:
         self.task_status.setText(text)
         self.task_status.setStyleSheet(
-            f"color: {color.name()};" if color is not None else "color: palette(mid);"
+            f"color: {color.name()};"
+            if color is not None
+            else f"color: {theme.MUTED_INK};"
         )
 
     def _notify_failure(self, record: btmanager.TaskRecord) -> None:
@@ -784,7 +784,7 @@ class AnimeView(QWidget):
         title.setToolTip(f"{record.title}\n{record.name or ''}\n{record.page or ''}".strip())
 
         state = QTableWidgetItem(record.state_label)
-        state.setForeground(STATE_COLORS.get(record.state, COLOR_IDLE))
+        state.setForeground(state_color(record.state))
         state.setToolTip(record.message or record.error or record.state_label)
 
         progress = QTableWidgetItem(record.progress_text)
@@ -811,6 +811,14 @@ class AnimeView(QWidget):
 
         for column, cell in enumerate((title, state, progress, speed, peers, location)):
             self.tasks.setItem(row, column, cell)
+
+    def refresh_theme(self) -> None:
+        """白天 / 黑夜切换后：重铺引擎说明、结果表与任务表的颜色。"""
+        self.refresh_settings()
+        if self._releases:
+            self._fill_results(self._releases)
+        self._task_sig = None
+        self._refresh_tasks(log_changes=False)
 
     def _selected_record(self) -> btmanager.TaskRecord | None:
         task_id = self._selected_task_id()

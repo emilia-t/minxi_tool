@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QPalette
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -47,7 +47,6 @@ from .console import ConsoleWidget
 from .task import Task
 from .widgets import page_header, set_variant
 
-COLOR_SIZE = theme.Q_AI
 TYPE_ITEM_HEIGHT = 26
 # 类型框的基础高度（没类型或只有一排时保持原样）；最多直接露出几排，再多就滚动
 TYPE_BOX_MIN_HEIGHT = 62
@@ -147,12 +146,12 @@ class CleanupView(QWidget):
             "「移到回收站」随时能还原。",
             self,
         )
-        hint.setStyleSheet("color: palette(mid);")
+        hint.setProperty("role", "hint")
         hint.setWordWrap(True)
 
         # --- 类型勾选 ---
         self.types_caption = QLabel("", self)
-        self.types_caption.setStyleSheet("color: palette(mid);")
+        self.types_caption.setProperty("role", "hint")
         self.types_caption.setWordWrap(True)
 
         self.types_all_btn = QToolButton(self)
@@ -181,7 +180,7 @@ class CleanupView(QWidget):
         # 切换只重排类型条，不重扫，勾选状态原样保留。
         self._sort_buttons: dict[str, QPushButton] = {}
         sort_label = QLabel("类型排序", self)
-        sort_label.setStyleSheet("color: palette(mid);")
+        sort_label.setProperty("role", "hint")
         sort_row = QHBoxLayout()
         sort_row.setSpacing(6)
         sort_row.addWidget(sort_label, 0)
@@ -197,12 +196,7 @@ class CleanupView(QWidget):
             button.clicked.connect(
                 lambda _checked=False, m=mode: self._on_type_sort_clicked(m)
             )
-            button.setStyleSheet(
-                "QPushButton { padding: 0 14px; }"
-                "QPushButton:checked {"
-                " background: rgba(70,211,182,0.16);"
-                " border: 1px solid #2E8E7F; color: #66E1C9; font-weight: 600; }"
-            )
+            set_variant(button, "filter")
             self._sort_buttons[mode] = button
             sort_row.addWidget(button, 0)
         sort_row.addStretch(1)
@@ -260,7 +254,7 @@ class CleanupView(QWidget):
 
         # --- 底栏：说明 + 打开目录 + 两个落盘按钮 ---
         self.summary = QLabel("尚未扫描", self)
-        self.summary.setStyleSheet("color: palette(mid);")
+        self.summary.setProperty("role", "hint")
         self.summary.setWordWrap(True)
 
         self.open_selected_btn = QPushButton("打开选中文件所在目录", self)
@@ -603,7 +597,7 @@ class CleanupView(QWidget):
         kind.setToolTip(item.type_label)
 
         size = QTableWidgetItem(cleanup.format_size(item.size))
-        size.setForeground(COLOR_SIZE)
+        size.setForeground(theme.qc("size"))
         size.setToolTip(f"{item.size} 字节")
         size.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
 
@@ -618,10 +612,14 @@ class CleanupView(QWidget):
         folder = "." if str(rel) in {"", "."} else str(rel)
         where = QTableWidgetItem(folder)
         where.setToolTip(str(item.path.parent))
-        where.setForeground(self.palette().color(QPalette.Mid))
+        where.setForeground(theme.qc("muted_ink"))
 
         for column, cell in enumerate((name, kind, size, modified, where)):
             self.table.setItem(row, column, cell)
+
+    def refresh_theme(self) -> None:
+        """白天 / 黑夜切换后：重铺文件表的行颜色。"""
+        self._fill_table()
 
     def _update_actions(self, items: list[cleanup.FileItem] | None = None) -> None:
         chosen = self._checked_items() if items is None else items

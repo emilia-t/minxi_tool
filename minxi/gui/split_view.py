@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QPalette
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -40,11 +40,6 @@ from . import theme
 from .console import ConsoleWidget
 from .task import Task
 from .widgets import page_header, set_variant
-
-COLOR_OK = theme.Q_OK
-COLOR_IDLE = theme.Q_IDLE
-COLOR_BAD = theme.Q_BAD
-COLOR_APPLIED = theme.Q_AI
 
 MODE_CHOICES = (
     (split.MODE_AUTO, "自动（先样式，再按行，最后按分隔符）"),
@@ -150,7 +145,7 @@ class SplitView(QWidget):
             "输出目录留空时写在源文件旁边。",
             self,
         )
-        self.hint.setStyleSheet("color: palette(mid);")
+        self.hint.setProperty("role", "hint")
         self.hint.setWordWrap(True)
 
         # --- 预览表 ---
@@ -177,7 +172,7 @@ class SplitView(QWidget):
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         self.summary = QLabel("尚未扫描", self)
-        self.summary.setStyleSheet("color: palette(mid);")
+        self.summary.setProperty("role", "hint")
         self.summary.setWordWrap(True)
 
         layout = QVBoxLayout(self)
@@ -405,7 +400,7 @@ class SplitView(QWidget):
 
             mode = QTableWidgetItem(split.MODE_LABELS.get(plan.mode, plan.mode))
             if not plan.ok:
-                mode.setForeground(COLOR_IDLE)
+                mode.setForeground(theme.qc("idle"))
 
             if plan.ok:
                 detail = " · ".join(
@@ -421,11 +416,11 @@ class SplitView(QWidget):
                         for group in plan.groups
                     )
                 )
-                languages.setForeground(COLOR_OK)
+                languages.setForeground(theme.qc("ok"))
                 if self._applied:
-                    targets.setForeground(COLOR_APPLIED)
+                    targets.setForeground(theme.qc("applied"))
                 if any(group.conflict for group in plan.groups):
-                    targets.setForeground(COLOR_BAD)
+                    targets.setForeground(theme.qc("bad"))
                 targets.setToolTip(
                     "\n".join(
                         str(g.target)
@@ -437,13 +432,17 @@ class SplitView(QWidget):
             else:
                 note = plan.error or plan.summary()
                 languages = QTableWidgetItem(note)
-                languages.setForeground(COLOR_BAD if plan.error else COLOR_IDLE)
+                languages.setForeground(theme.qc("bad") if plan.error else theme.qc("idle"))
                 languages.setToolTip(note)
                 targets = QTableWidgetItem("—")
-                targets.setForeground(self.palette().color(QPalette.Mid))
+                targets.setForeground(theme.qc("muted_ink"))
 
             for column, item in enumerate((name, mode, languages, targets)):
                 self.table.setItem(row, column, item)
+
+    def refresh_theme(self) -> None:
+        """白天 / 黑夜切换后：重铺预览表的行颜色。"""
+        self._fill_table()
 
     def _remember_dirs(self) -> None:
         self.cfg.split_dir = self.dir_edit.text().strip()

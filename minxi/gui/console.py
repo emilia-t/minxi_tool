@@ -3,8 +3,8 @@
 它承载的是本工具自己的命令语言，不是系统 shell —— 这样 GUI 与 CLI
 永远共用同一套内核，也避开了 Windows 上伪终端那一堆坑。
 
-样式属于「夜航 · 剪辑台」：深墨底 #080C11、等宽 12px、青绿提示符 $、
-命令蓝、成功青绿、提醒琥珀、错误浅红。
+样式跟随主题（黑夜 / 白天）：等宽 12px、提示符 $ 用强调色、
+命令蓝、成功青绿、提醒琥珀、错误红。切主题时把已输出的行按新配色重放。
 """
 
 from __future__ import annotations
@@ -30,14 +30,20 @@ from PySide6.QtWidgets import (
 from ..core import logfile
 from . import theme
 
-LEVEL_COLORS = {
-    "info": QColor("#C2D0DD"),
-    "muted": QColor("#8FA3B7"),
-    "cmd": QColor(theme.BLUE),
-    "ok": QColor("#55D2B7"),
-    "warn": QColor("#E8B15A"),
-    "error": QColor("#FF8585"),
+LEVEL_TOKENS = {
+    "info": "CONSOLE_TEXT",
+    "muted": "CONSOLE_MUTED",
+    "cmd": "CONSOLE_CMD",
+    "ok": "CONSOLE_OK",
+    "warn": "CONSOLE_WARN",
+    "error": "CONSOLE_ERROR",
 }
+MAX_LINES = 5000
+
+
+def level_color(level: str) -> QColor:
+    token = LEVEL_TOKENS.get(level)
+    return theme.qc(token) if token else theme.qc("TEXT_2")
 
 HELP_TEXT = """可用命令
   rename match <字幕目录> --video-dir <视频目录> [-r] [--llm] [--apply --yes]
@@ -93,6 +99,7 @@ class ConsoleWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._history: list[str] = []
         self._cursor = 0
+        self._lines: list[tuple[str, str]] = []
 
         mono = theme.ui_font(12, mono=True)
 
@@ -139,19 +146,16 @@ class ConsoleWidget(QWidget):
         layout.addLayout(out_wrap, 1)
         layout.addWidget(bar, 0)
 
-    def write(self, text: str, level: str = "info") -> None:
+    def _insert_line(self, text: str, level: str) -> None:
         cursor = self.output.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
 
         fmt = QTextCharFormat()
-        if level in LEVEL_COLORS:
-            fmt.setForeground(LEVEL_COLORS[level])
-        else:
-            fmt.setForeground(QColor(theme.TEXT_2))
+        fmt.setForeground(level_color(level))
 
         if level == "cmd" and text.startswith("$ "):
             prompt_fmt = QTextCharFormat(fmt)
-            prompt_fmt.setForeground(QColor(theme.TEAL))
+            prompt_fmt.setForeground(theme.qc("TEAL"))
             prompt_fmt.setFontWeight(QFont.Weight.Bold)
             cursor.insertText("$", prompt_fmt)
             cursor.insertText(" " + text[2:], fmt)
@@ -162,7 +166,19 @@ class ConsoleWidget(QWidget):
         cursor.movePosition(QTextCursor.MoveOperation.End)
         self.output.setTextCursor(cursor)
         self.output.ensureCursorVisible()
+
+    def write(self, text: str, level: str = "info") -> None:
+        self._lines.append((text, level))
+        if len(self._lines) > MAX_LINES:
+            del self._lines[: len(self._lines) - MAX_LINES]
+        self._insert_line(text, level)
         logfile.write(level, text)
+
+    def refresh_theme(self) -> None:
+        """按当前主题把历史输出重放一遍（颜色随模式变化，文本不丢）。"""
+        self.output.clear()
+        for text, level in self._lines:
+            self._insert_line(text, level)
 
     def echo(self, argv: list[str]) -> None:
         self.write(f"$ minxi {_quote_argv(argv)}", "cmd")
@@ -186,6 +202,7 @@ class ConsoleWidget(QWidget):
             return
         if lowered in {"clear", "cls"}:
             self.output.clear()
+            self._lines.clear()
             return
 
         self.submitted.emit(text)
