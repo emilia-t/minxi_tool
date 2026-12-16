@@ -1,5 +1,5 @@
 # mx_anime_tool
-My tool
+Anime downloaders and players
 
 # Statement
 
