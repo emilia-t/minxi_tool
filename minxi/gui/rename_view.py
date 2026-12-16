@@ -109,7 +109,7 @@ class RenameView(QWidget):
         title.setProperty("role", "title")
         title.setFont(theme.ui_font(25, 600, spacing=0.3))
         lede = QLabel(
-            "字幕目录 + 视频目录，先免费规则预配，存疑项再交给在线模型仲裁。", self
+            "字幕目录 + 视频目录，先内置规则预配，存疑项再交给在线模型仲裁。", self
         )
         lede.setProperty("role", "lede")
         lede.setFont(theme.ui_font(12))
@@ -169,9 +169,7 @@ class RenameView(QWidget):
         bar.addWidget(self.apply_btn)
 
         hint = QLabel(
-            f"字幕目录收 {' / '.join(self.SUB_EXTS)}，目标名沿用原字幕扩展名；"
-            "视频目录只收 .mkv。扫描会先做免费规则预配，"
-            "余下的待定项再交给在线 AI 判断。",
+            f"字幕目录收 {' / '.join(self.SUB_EXTS)}，目标名沿用原字幕扩展名；",
             self,
         )
         hint.setProperty("role", "hint")
