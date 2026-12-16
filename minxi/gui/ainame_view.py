@@ -317,14 +317,6 @@ class AiRenameView(QWidget):
         top.addWidget(self.clear_btn)
         top.addStretch(1)
 
-        hint = QLabel(
-            "添加后自动扫描文件类型；只有勾选的类型才会改名、才会提交给 AI。"
-            "只改文件名，不动内容、不换位置。",
-            self,
-        )
-        hint.setProperty("role", "hint")
-        hint.setWordWrap(True)
-
         # --- 已选文件 / 目录 ---
         self.picked = QListWidget(self)
         self.picked.setObjectName("picked")
@@ -335,10 +327,6 @@ class AiRenameView(QWidget):
         self.picked.setFixedHeight(34)
 
         # --- 扫描出的文件类型：勾选的才参与改名 ---
-        self.types_caption = QLabel("文件类型：添加文件或目录后自动扫描", self)
-        self.types_caption.setProperty("role", "hint")
-        self.types_caption.setWordWrap(True)
-
         self.types_all_btn = QToolButton(self)
         self.types_all_btn.setText("全选")
         self.types_all_btn.setAutoRaise(True)
@@ -368,13 +356,21 @@ class AiRenameView(QWidget):
         self.types.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.types.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.types.setFixedHeight(60)
+        self.types.setToolTip("添加文件或目录后自动扫描；只有勾选的类型才会改名、才会提交给 AI")
         self.types.itemChanged.connect(self._on_type_changed)
+
+        types_opts = QVBoxLayout()
+        types_opts.setContentsMargins(0, 0, 0, 0)
+        types_opts.setSpacing(2)
+        types_opts.addStretch(1)
+        types_opts.addWidget(self.types_all_btn, 0, Qt.AlignmentFlag.AlignRight)
+        types_opts.addWidget(self.types_none_btn, 0, Qt.AlignmentFlag.AlignRight)
+        types_opts.addStretch(1)
 
         types_row = QHBoxLayout()
         types_row.setSpacing(6)
-        types_row.addWidget(self.types_caption, 1)
-        types_row.addWidget(self.types_all_btn, 0)
-        types_row.addWidget(self.types_none_btn, 0)
+        types_row.addWidget(self.types, 1)
+        types_row.addLayout(types_opts)
 
         # --- 自定义需求 ---
         self.need_edit = QLineEdit(self)
@@ -420,11 +416,6 @@ class AiRenameView(QWidget):
         need_row.addWidget(self.apply_btn)
 
         # --- 历史需求 ---
-        history_caption = QLabel(
-            f"历史需求（点一下填回输入框，最多保留 {HISTORY_LIMIT} 条）", self
-        )
-        history_caption.setProperty("role", "hint")
-
         self.history = QListWidget(self)
         self.history.setObjectName("history")
         self.history.setFrameShape(QFrame.StyledPanel)
@@ -432,6 +423,9 @@ class AiRenameView(QWidget):
         self.history.setFocusPolicy(Qt.NoFocus)
         self.history.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.history.setFixedHeight(34)
+        self.history.setToolTip(
+            f"历史需求：点一下填回输入框，最多保留 {HISTORY_LIMIT} 条"
+        )
 
         # --- 预览表 ---
         self.table = QTableWidget(0, 3, self)
@@ -485,16 +479,14 @@ class AiRenameView(QWidget):
         layout.addWidget(
             page_header(
                 "文件批量重命名AI",
-                "勾好文件和目录，写一句需求，让在线 AI 给出新文件名；先预览，确认后再执行。",
+                "勾好文件和目录，写一句需求（历史需求点一下填回）；自动扫描类型，"
+                "仅勾选类型参与改名、不动内容，先预览再执行。",
             )
         )
         layout.addLayout(top)
-        layout.addWidget(hint)
         layout.addWidget(self.picked)
         layout.addLayout(types_row)
-        layout.addWidget(self.types)
         layout.addLayout(need_row)
-        layout.addWidget(history_caption)
         layout.addWidget(self.history)
         layout.addWidget(self.table, 1)
         layout.addLayout(bottom)
@@ -682,13 +674,14 @@ class AiRenameView(QWidget):
         )
 
     def _update_types_caption(self) -> None:
+        """把「已勾选几种类型」同步到文件类型面板的悬停提示里（不再单独占一行）。"""
         total = self.types.count()
         if not total:
-            self.types_caption.setText("文件类型：添加文件或目录后自动扫描")
+            self.types.setToolTip("添加文件或目录后自动扫描；只有勾选的类型才会改名、才会提交给 AI")
             return
         picked = len(self._checked_exts())
-        self.types_caption.setText(
-            f"文件类型（勾选的才会改名并提交给 AI）：已勾选 {picked}/{total} 种"
+        self.types.setToolTip(
+            f"已勾选 {picked}/{total} 种文件类型；只有勾选的类型才会改名、才会提交给 AI"
         )
 
     def _checked_exts(self) -> set[str]:
