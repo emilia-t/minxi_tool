@@ -306,7 +306,7 @@ def group_head_text(
 ) -> str:
     """作品行（树里的父节点）要显示的文字。
 
-    episodes 传「当前筛选后要显示的那几集」，这样勾了「只看无字幕」时，
+    episodes 传「当前筛选后要显示的那几集」，这样按了「仅显示缺字幕」时，
     组头的集数与缺集列表会跟着一起变，而不是永远报全量。
 
     缺集号会直接列出来——收起整部作品时，这一行就是唯一的线索。
@@ -330,6 +330,26 @@ def group_head_text(
     if len(labels) == len(missing) and len(labels) <= GROUP_HEAD_LIMIT:
         return text + f" · 缺 {'/'.join(labels)}"
     return text + f" · 缺 {len(missing)} 集"
+
+
+FILTER_ALL = "all"
+FILTER_MISSING = "missing"
+FILTER_HAS = "has"
+
+
+def filter_episodes(
+    episodes: list[EpisodeCheck], mode: str = FILTER_ALL
+) -> list[EpisodeCheck]:
+    """按「有没有字幕」筛一组结果。
+
+    这是纯呈现层的筛选：结论早就判完了，这里只是挑哪几行显示。``mode``
+    认不出来时原样返回，界面上「两个都不按」就等于 ``FILTER_ALL``。
+    """
+    if mode == FILTER_MISSING:
+        return [entry for entry in episodes if not entry.ok]
+    if mode == FILTER_HAS:
+        return [entry for entry in episodes if entry.ok]
+    return list(episodes)
 
 
 @dataclass

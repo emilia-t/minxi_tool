@@ -87,7 +87,12 @@ D:\minxi_tool\
 │  │  ├─ mkv.py                # MKV 容器解析（EBML）：读出内嵌字幕轨
 │  │  ├─ subcheck.py           # 剧集字幕检查：内嵌 + 外挂 + 疑似 + 分组 + CSV
 │  │  ├─ subsearch.py          # 字幕在线搜索：伪射手 / 动漫花园 + 下载解压补齐
-│  │  ├─ torrent.py            # 种子解析（bencode）：数清里面有几个 .ass
+│  │  ├─ torrent.py            # 种子解析（bencode）：文件 / 分片信息，字幕搜索与 BT 下载共用
+│  │  ├─ bt.py                 # 内置 BT 下载器：tracker、选块、分片校验、断点续传（纯标准库）
+│  │  ├─ btsearch.py           # 动漫 BT 资源多站搜索（动漫花园 / 蜜柑 / Nyaa / ACG.RIP）
+│  │  ├─ btclient.py           # BT 下载方式选择 + 比特彗星目录探测与启动
+│  │  ├─ btmanager.py          # 下载任务表：按 info_hash 去重、落盘、重启恢复
+│  │  ├─ cleanup.py            # 文件批量删除：按类型统计 + 永久删除 / 回收站
 │  │  └─ config.py             # 配置读写（支持搬到别处，指针文件间接定位）
 │  ├─ cli\                     # 命令解析、输出格式（table / json）
 │  └─ gui\                     # Qt 界面
@@ -96,7 +101,10 @@ D:\minxi_tool\
 │     ├─ ainame_view.py        # 文件批量重命名AI（含子目录 + 类型勾选 + 差异高亮 + 状态表）
 │     ├─ split_view.py         # 多语言字幕拆分工作台
 │     ├─ subcheck_view.py      # MKV 剧集字幕检查工作台
-│     ├─ settings_view.py      # 在线 AI 服务 + 文件位置
+│     ├─ cleanup_view.py       # 文件批量删除工作台（类型勾选 + 待删表）
+│     ├─ anime_view.py         # 动漫番剧搜索下载（搜索表 + 下载任务表）
+│     ├─ notify.py             # 桌面提醒：系统托盘通知 + 任务栏闪烁
+│     ├─ settings_view.py      # 在线 AI 服务 + 文件位置 + BT 下载器（目录 / 重试 / 提醒）
 │     ├─ console.py            # 中下终端
 │     └─ task.py               # 后台任务，避免界面卡死
 ├─ tests\                      # 标准库 unittest
@@ -437,6 +445,9 @@ setx MINXI_LLM_API_KEY "sk-..."
 | M4.9 | 字幕检查表改为作品可折叠的两层树：左侧三角、全部折叠/展开、组头带缺集清单（已完成） | 整库 204 部 / 1571 集：建树 0.16s（原为 8.16s），折叠态一屏扫完问题作品 |
 | M4.10 | 字幕在线搜索补齐：伪射手解析/下载/解压/按集改名，动漫花园 RSS 搜索 + 种子内字幕清单（已完成） | 真实条目跑通：rar 解出 201 份、zip 解出 13 份；种子读出 26 个 .ass，与站点发布说明一致 |
 | M4.11 | 套娃字幕包：递归解到 3 层、按套分组、自动挑一套 + 界面换套（已完成） | 真实包（月刊少女野崎君 全版本）6 套 342 个 .ass，自动选「动漫国」，换「雪飘」24 集正常补齐 |
+| M4.12 | 字幕检查表增加「仅显示缺字幕 / 仅显示有字幕」两个互斥筛选按钮（纯呈现层） | 看缺的那一半挑要补的、看有的那一半核对补过的；组头在「有字幕」视图仍报整部作品的缺集 |
+| M4.13 | 文件批量删除：按类型统计 → 勾选入表 → 永久删除（二次确认）/ 移到回收站（不确认）（已完成） | 默认零勾选、只删文件不删目录、盘符根与系统目录拒扫；回收站走 SHFileOperationW |
+| M4.14 | 动漫番剧搜索下载：四站聚合搜索 + 内置 BT 下载器（分片校验 / 断点续传）+ 比特彗星可选接入 + 失败自动重试与提醒（已完成） | 回环假 tracker / 种子节点端到端下载逐字节一致；断点续传只认哈希校验通过的块；四站解析用页面存档覆盖；失败按 0→1→2 次重试，用尽才提醒 |
 | M5 | 分发：内置运行时（已采用）或单文件 exe | 拷到无 Python 的机器上双击可用 |
 | M6 | 解析器 P4/P5（正文探测 + 视频配对） | 无集号字幕能靠视频锚点正确落位 |
 
@@ -610,7 +621,8 @@ CheckReport
 #### 输出
 
 - 界面：**两层树**（作品 = 父节点，集 = 子节点），左侧三角折叠整部作品 +
-  「全部折叠 / 全部展开」+「只看无字幕」前端筛选（不重扫）+ 双击行 / 按钮打开所在文件夹；
+  「全部折叠 / 全部展开」+「仅显示缺字幕 / 仅显示有字幕」两个互斥筛选按钮
+  （纯呈现，不重扫；`core/subcheck.filter_episodes()`）+ 双击行 / 按钮打开所在文件夹；
 - 排序：点表头切换，排序在「呈现层」重排，不改扫描结果，也不再读一次容器；
 - CSV：`utf-8-sig`（BOM），Excel 双击不乱码；
 - `--json`：给脚本用，含每条轨道的 codec / language / forced。
@@ -848,6 +860,185 @@ NC → 迷你动画 → 菜单 → 预告/PV → CM → OVA → SP → 剧场版
 
 **已知边界**：BT 那一步不能自动化；assrt 的文件服务器偶尔 502（已重试，仍失败时
 提示走浏览器）；压缩包里的字体文件不提取，只取字幕。
+
+---
+
+### 6.6 文件批量删除（M4.13 已落地）
+
+目录清理的常见做法是「全选 → 删」，这个工具刻意反过来：**扫描完一个都不勾**。
+能删的东西里总混着还没备份的，默认全选等于把「不小心」提前埋好。
+
+#### 流程与边界
+
+| 步骤 | 做什么 | 不做什么 |
+| --- | --- | --- |
+| 扫描 | 遍历目录，按扩展名归桶，记数量 / 体积 / 前三个样例 | 不删、不改、不跟随符号链接 |
+| 勾选 | 类型条可按数量 / 大小 / 首字母排，勾哪种才把哪种放进表 | 不替用户预勾，不按大小「建议清理」 |
+| 执行删除 | 对表里的路径逐个 `unlink`，只读的先去掉只读位 | 不删目录、不递归展开已勾类型的子目录里的别的东西 |
+| 移到回收站 | 一次 `SHFileOperationW`（`FOF_ALLOWUNDO`）搬走整批 | 不自弹「确认删除」；非 Windows 不悄悄降级成永久删除 |
+
+**类型条的三种排序**：类型勾选区下面有三个互斥的选项按钮——`按照首字母排序`（扩展名
+A→Z，无扩展名的排最后）、`按照文件大小排序`（该类型总体积降序）、`按照文件数量排序`
+（默认，数量降序，同数量按体积降序）。排序逻辑在 `cleanup.sort_types()`，切换只重排
+内存里的扫描结果，不重扫、不动硬盘；已勾选的类型保持勾选，选择记进配置 `cleanup_sort`。
+
+**类型框高度自适应**：旧的固定 62px 只够两排，类型一多就得滚动。现在 `_fit_types_height()`
+按实际排版的行数算高度：类型少时保持 62px，多了自动加高，最多直接露出 6 整排
+（`TYPE_BOX_MAX_ROWS`），超过后出现滚动条；截断时按整排收口，不露下一排的半截。
+窗口宽度变化会重新换行，由 `resizeEvent` 防抖后重算高度；切换排序 / 重扫后也重算，
+并保留原来的滚动位置。
+
+**只删文件，不删目录**：目录是容器，里面的文件要不要删由类型勾选决定；
+顺手删空目录会把没勾的类型一起带走。空目录留在那里无害，要删再手动删。
+
+**回收站为什么不用第三方库**：`SHFileOperationW` 就在 `shell32.dll` 里，ctypes 十几行搞定，
+和前几个模块「不引入依赖」的口径一致。`pFrom` 是双空结尾的多路径串，一次调用处理整批；
+`FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI` 压掉系统弹窗（界面已经操作过一轮了），
+`FOF_ALLOWUNDO` 是「进回收站」和「彻底删」的唯一区别，必须给。
+
+**误操作防线放在 `cleanup.root_problem()`**：盘符根目录、`%WINDIR%`、
+盘根上的 `Program Files` 之类直接拒绝扫描，GUI 与 CLI 共用同一个判断。
+不限制目录层级——`D:\Downloads` 这种盘符下一层的目录照常可选，只拦真正危险的根。
+不做白名单——白名单会让「清一个下载目录」这种正常用途处处碰壁。
+
+#### 两个按钮挨着放，后果不一样
+
+| 按钮 | 二次确认 | 理由 |
+| --- | --- | --- |
+| 执行删除 | 有（默认按钮是「取消」，写明不可逆，列前 6 个文件名） | 删了就没了，值得多看一眼 |
+| 移到回收站 | 无 | 能从回收站还原；每次都问会让人养成无脑点「是」的习惯 |
+
+底栏另有**打开选中文件所在目录**：选中表格里一行后可用（双击该行也行），
+只打开它所在的文件夹，不删不改；没选中行时按钮置灰。行里带着完整路径
+（`Qt.UserRole`），切换排序后也不会对错行。
+
+#### CLI
+
+```
+minxi cleanup scan <目录> [-r] [--json]
+minxi cleanup delete <目录> -r --ext mkv,srt [--trash] --yes
+```
+
+`delete` 必须显式给 `--ext`（`none` 表示无扩展名），要删全部得写 `--all`；
+不给 `--yes` 只预演并列出将删的文件。`--trash` 换走回收站，其余参数不变。
+
+**已知边界**：符号链接不删（扫描时就标进 `skipped`）；回收站接口只在 Windows 上实测；
+删正在被占用的文件会失败并列进「失败 N 个」，不影响同一批其它文件。
+
+### 6.7 动漫番剧搜索下载（M4.14 已落地）
+
+需求原话是「抓取各种动漫视频网站的 BT 种子资源并下载」，并且希望下载器本身集成进 minxi_tool。
+所以做成了两层：**多站聚合搜索在前，内置 BT 下载器在后**；比特彗星作为可选的第二下载方式，
+只有在设置里选了它才需要外部程序目录。
+
+#### 来源：四个公开 RSS，各自独立失败
+
+| 来源 | 搜索入口 | 种子怎么拿 |
+| --- | --- | --- |
+| 动漫花园 dmhy | `/topics/rss/rss.xml?keyword=` | RSS 里给磁力；点进详情页抓 `.torrent` 直链（复用 `subsearch.parse_dmhy_topic` 的解析习惯） |
+| 蜜柑计划 Mikan | `/RSS/Search?searchstr=` | enclosure 直链，或 `<torrent>` 块 |
+| Nyaa | `/?page=rss&q=&c=1_0&f=0&s=seeders&o=desc` | 只留 `categoryId` 以 `1_` 开头的 Anime 条目，按做种数排序，`.torrent` 地址是 `https://nyaa.si/download/<id>.torrent` |
+| ACG.RIP | `/.xml?term=` | enclosure 直链；没有就再解析详情页 |
+
+- 解析与网络分离：`search(query, sources, limit, fetch=...)` 的 `fetch` 可注入，测试拿页面存档跑；
+- 每个站包在 `SearchReport(provider, releases, error)` 里，一个站超时 / 改版 / 返回坏 XML 只在自己的
+  `error` 里报，不拖累别的站的结果；
+- 统一的数据结构 `Release` 只留展示与下载需要的字段，不塞原始 HTML；`source_text` 一眼能看出
+  是 `种子`、`仅磁力` 还是 `待解析`——这决定内置下载器能不能接。
+
+#### 内置下载器（`core/bt.py`）：纯标准库 asyncio，不依赖外部程序
+
+- **种子解析**（`torrent.parse_detail`）：bencode 解码时记下顶层 `info` 值的原始字节区间，
+  info_hash 按原始字节算 SHA1（重编码会因键序 / 整数写法不同算出错 hash）；
+  文件表展开为 `TorrentEntry(path, size, offset, index, pad)`，`attr=p` 的填充文件标 `pad`
+  ——它占数据流偏移，但不写盘；
+- **协议**：BEP 3 握手 + peer wire（choke / unchoke / interested / have / bitfield / request / piece），
+  每块 16KB 分 8 个请求流水线；HTTP(S) 与 UDP（BEP 15）tracker announce；不做 DHT / PEX /
+  磁力元数据交换 / 做种 / IPv6；
+- **选块**：稀有优先（统计各节点 bitfield 里每块的持有数），收尾阶段 endgame 把剩余块并行请求；
+- **写盘与校验**：块收齐后按 SHA1 校验，通过才写进目标文件；多文件种子按文件偏移把数据流切片
+  映射到各文件（跨文件分片在块起始偏移处切，不能按当前偏移切）；
+- **断点续传**：侧车 `%APPDATA%\minxi\bt\state\<info_hash>.json` 只记"上次校验通过的分片"；
+  恢复时重读这些分片、重算哈希，对得上的才算已有，对不上（哪怕侧车说有）照样重下；
+- **安全**：`_safe_parts` + `resolve().relative_to(root)` 拒绝 `..`、绝对路径与解析后越界的路径；
+- **控制**：`BtDownloader` 在独立线程里跑自己的事件循环，`start / pause / cancel / wait / snapshot`
+  线程安全；`on_update(BtStats)` 把状态、进度、速度、节点数推给界面或命令行。
+
+#### 任务表（`core/btmanager.py`）
+
+- 按 `info_hash` 去重：同一颗种子重复点下载只返回已有任务；
+- 任务清单落盘 `%APPDATA%\minxi\bt\tasks.json`（临时文件写完再 `replace`，避免写一半）；
+- 种子缓存 `bt/torrents/<info_hash>.torrent`，续传和重试不再访问站点；
+- 启动时加载记录：`ACTIVE_STATES` 里的状态统一改成"已暂停"并提示"点继续续传"——线程已经没了，
+  不能假装还在下；`resume` 时种子缓存丢了就标失败并说明原因；
+- 外部（比特彗星）任务记成 `ST_EXTERNAL`，只显示"已交给比特彗星"，不轮询它的进度；
+- 所有公开方法加锁：GUI 后台线程加任务、主线程 400ms 定时刷新不会打架。
+
+#### 失败自动重试与提醒
+
+- **状态机**：新增 `ST_RETRYING = "retrying"`（显示「等待重试」）。内建任务快照为 `ST_FAILED` 时，
+  不直接判死：若还有重试额度且错误不是「重试也没用」的类型（`bt.is_permanent_failure`：
+  路径越界 / 不安全 / 无法使用 / 目标目录冲突等），`_handle_failure` 把任务改成
+  `ST_RETRYING`，`retries += 1`，`retry_at = now + retry_delay × retries`（默认 5 秒、10 秒），
+  并在 `message` 里写清原因与次数；次数用尽或永久错误才落到 `ST_FAILED`，
+  `message` 写成「已自动重试 N 次仍失败：…」；
+- **驱动方式**：`refresh()` 开头先 `_start_due_retries()`，把到点且不在 `_runners` 里的
+  `ST_RETRYING` 任务用缓存种子重新 `_start_runner`；`active_count()` 把等待重试的任务也算上，
+  界面轮询因此不会在等待期间停掉。启动失败（种子缓存丢了）按又一次失败继续走同一套判断；
+- **持久化**：`TaskRecord` 增加 `retries`、`retry_at`（`_TASK_FIELDS` 自动读写）；
+  重启加载时 `ACTIVE_STATES` 和 `ST_RETRYING` 一律转 `ST_PAUSED` 并清 `retry_at`
+  ——进程都没了，不能假装重试还在排队；`shutdown()` 也先把等待重试的任务转成已暂停；
+- **用户操作**：等待重试期间可「暂停」（取消等待，之后点继续）、「取消」或手动「继续」
+  （`resume()` 立即启动；非 `ST_RETRYING` 状态的手动恢复会重置 `retries = 0`，重新给一份额度）；
+- **提醒**：`gui/notify.py` 的 `TrayNotifier` 按需创建系统托盘图标（警告图标），
+  `showMessage` 发托盘通知并 `QApplication.alert(window, 0)` 闪任务栏；点托盘图标把主窗口拉回前台。
+  没有托盘的环境（离屏测试）只闪任务栏且不报错。`AnimeView` 只在状态**变为** `ST_FAILED` 时提醒一次
+  （重复刷新不重复弹，`bt_notify = False` 可关）；无论开关与否，任务表状态栏都会标红显示失败数量，
+  终端也会写一行「下载失败：…（已自动重试 N 次）」以及重试过程（「下载失败，将自动重试…」
+  「开始第 N 次自动重试」）；
+- **CLI**：`_run_builtin_cli` 用同样的配置循环调用下载器，每次重试前打印提示并 `sleep`，
+  最终失败打印「【提醒】下载没有完成…」，`--json` 负载增加 `retries`；
+- **配置**：`bt_max_retries`（默认 2，0 = 不重试）、`bt_retry_delay`（默认 5 秒，基础等待，
+  第 n 次等 n 倍）、`bt_notify`（默认开）。设置页 BT 区块新增「失败与提醒」一行。
+
+#### 比特彗星接入（`core/btclient.py`）
+
+- `find_bitcomet`：接受"含 exe 的文件夹"或 exe 完整路径；目录里按
+  `bitcomet.exe` → `bitcomet_x64.exe` → `bitcomet64.exe` → 任意 `bitcomet*.exe` 的优先级找；
+- `probe_bitcomet` 返回 `(ok, exe, message)`，设置页「检测」、保存校验、`doctor` 的「BT下载」行、
+  动漫页的下载方式标签共用它；
+- `launch_bitcomet` 把 `.torrent` 缓存路径 / 磁力链接 / 种子 URL 作为启动参数交给 BitComet
+  （`Popen([exe, argument], cwd=exe.parent)`），不解析它的界面；
+- 只有磁力的条目：内置下载器明确拒绝并提示改用比特彗星；选比特彗星时直接把磁力链接交给它。
+
+#### 界面与配置
+
+- 「动漫番剧搜索下载」页：上半搜索（关键词、来源勾选、结果表、打开网页 / 下载选中），
+  下半下载任务（保存目录、当前下载方式、任务表、暂停 / 继续 / 取消 / 打开所在位置 / 移除）；
+- 设置页新增「动漫番剧下载 / BT 下载器」：下载方式下拉、BitComet 程序目录 + 浏览 / 检测、
+  保存目录（绝对路径校验，等于默认目录则存空串）、内置下载器端口与最大节点数、
+  失败自动重试次数 / 每次重试等待秒数 / 失败提醒开关；
+- 新配置字段：`anime_sources`、`anime_save_dir`、`anime_engine`、`bitcomet_dir`、
+  `bt_port`、`bt_max_peers`、`bt_max_retries`、`bt_retry_delay`、`bt_notify`
+  （`Config` 自动读写，旧配置文件缺字段用默认值）；
+- 界面按钮照例在终端回显等价命令，下载进度 / 状态变化也写进终端。
+
+#### CLI
+
+```
+minxi anime search <关键词...> [--source all] [--limit 20] [--json]
+minxi anime get <关键词...> [--index 1] [--source ...] [--save 目录]
+                [--engine builtin|bitcomet] [--timeout 0] [--yes] [--json]
+minxi anime add <本地 .torrent | http(s) 种子链接 | magnet:...> [--save 目录]
+                [--engine builtin|bitcomet] [--title 名称] [--timeout 0] [--yes] [--json]
+```
+
+`get` / `add` 默认只预演，加 `--yes` 才下载；磁力链接在内置下载器下直接报错并提示
+`--engine bitcomet`。`doctor` 增加「BT下载」行显示当前下载方式与探测结果。
+
+**已知边界**：沙箱环境连不上四个站点，搜索解析用按真实页面结构手写的 RSS 存档
+（`tests/fixtures/*.xml`）覆盖，下载引擎用本机回环假 tracker + 假种子节点做端到端验证；
+真实站点的改版可能需要更新解析规则。内置下载器不做种，下完即停；比特彗星任务没有进度轮询。
 
 ---
 

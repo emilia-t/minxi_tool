@@ -10,12 +10,15 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import sys
+import time
 from pathlib import Path
 from typing import Callable
 
 from .. import __version__
 from ..core import config as config_mod
 from ..core import airename
+from ..core import bt, btclient, btsearch, torrent as torrent_mod
+from ..core import cleanup
 from ..core import execute, fs, journal as journal_mod, lang, llm, logfile, pipeline, split
 from ..core import subcheck
 from ..core import subsearch
@@ -212,6 +215,75 @@ def build_parser() -> argparse.ArgumentParser:
     grab_check.add_argument("--yes", action="store_true", help="确认下载并写盘（不给则只预演）")
     grab_check.add_argument("--json", action="store_true", help="输出 JSON")
 
+    # ---------------------------------------------------------- 文件批量删除
+
+    cleanup = sub.add_parser("cleanup", help="文件批量删除：按类型统计后删除或丢回收站")
+    cclean = cleanup.add_subparsers(dest="verb", metavar="<动作>")
+
+    scan_clean = cclean.add_parser("scan", help="扫描目录，按文件类型统计数量与体积")
+    scan_clean.add_argument("path", nargs="?", default=".", help="目标目录，默认当前目录")
+    scan_clean.add_argument("-r", "--recursive", action="store_true", help="递归子目录")
+    scan_clean.add_argument("--json", action="store_true", help="输出 JSON")
+
+    del_clean = cclean.add_parser("delete", help="删除指定类型的文件（默认只预演）")
+    del_clean.add_argument("path", nargs="?", default=".", help="目标目录")
+    del_clean.add_argument("-r", "--recursive", action="store_true", help="递归子目录")
+    del_clean.add_argument(
+        "--ext", default="",
+        help="要删的扩展名，逗号分隔，例如 mkv,srt；none 表示无扩展名的文件。必须显式给",
+    )
+    del_clean.add_argument(
+        "--all", dest="all_types", action="store_true",
+        help="删除目录下全部文件（不给 --ext 时用；危险，必须同时给 --yes）",
+    )
+    del_clean.add_argument(
+        "--trash", action="store_true", help="丢进回收站而不是永久删除（Windows）",
+    )
+    del_clean.add_argument("--yes", action="store_true", help="确认删除（不给则只预演）")
+    del_clean.add_argument("--json", action="store_true", help="输出 JSON")
+
+    # ---------------------------------------------------------- 动漫番剧搜索下载
+
+    anime = sub.add_parser("anime", help="动漫番剧搜索下载：多站搜索 BT 种子并用内置下载器 / 比特彗星下载")
+    asub = anime.add_subparsers(dest="verb", metavar="<动作>")
+
+    search_anime = asub.add_parser("search", help="在多个动漫资源站搜索 BT 种子")
+    search_anime.add_argument("query", nargs="+", help="搜索关键词，一般填作品名（空格可直接写，不必加引号）")
+    search_anime.add_argument(
+        "--source", default="all",
+        help=f"来源，逗号分隔：{','.join(btsearch.PROVIDER_KEYS)}，或 all（默认）",
+    )
+    search_anime.add_argument("--limit", type=int, default=20, help="每个来源最多几条，默认 20")
+    search_anime.add_argument("--json", action="store_true", help="输出 JSON")
+
+    get_anime = asub.add_parser("get", help="取搜索结果的第 N 条并下载（默认只预演）")
+    get_anime.add_argument("query", nargs="+", help="搜索关键词")
+    get_anime.add_argument("--index", type=int, default=1, help="取第几条结果（序号同 search 表），默认 1")
+    get_anime.add_argument("--source", default="all", help="来源，同 search")
+    get_anime.add_argument(
+        "--save", default="",
+        help="保存目录，默认用设置里的下载目录（未设置则 ~\\Downloads\\minxi_anime）",
+    )
+    get_anime.add_argument(
+        "--engine", choices=btclient.ENGINE_KEYS, default=None,
+        help="下载方式：builtin 内置下载器（默认）/ bitcomet 比特彗星",
+    )
+    get_anime.add_argument(
+        "--timeout", type=float, default=0.0,
+        help="内置下载器无进展超时秒数（默认 0 不限；命令行可给 300 避免死等）",
+    )
+    get_anime.add_argument("--yes", action="store_true", help="确认下载并开始（不给则只预演）")
+    get_anime.add_argument("--json", action="store_true", help="输出 JSON")
+
+    add_anime = asub.add_parser("add", help="直接下载本地 .torrent / 种子 URL / 磁力链接（默认只预演）")
+    add_anime.add_argument("target", help="本地 .torrent 路径、http(s) 种子链接或 magnet: 链接")
+    add_anime.add_argument("--save", default="", help="保存目录")
+    add_anime.add_argument("--engine", choices=btclient.ENGINE_KEYS, default=None, help="下载方式，同 get")
+    add_anime.add_argument("--title", default="", help="任务显示名（可选）")
+    add_anime.add_argument("--timeout", type=float, default=0.0, help="内置下载器无进展超时秒数")
+    add_anime.add_argument("--yes", action="store_true", help="确认开始（不给则只预演）")
+    add_anime.add_argument("--json", action="store_true", help="输出 JSON")
+
     return parser
 
 
@@ -258,6 +330,26 @@ def _cmd_doctor(out: OutFn) -> int:
             else "设置环境变量 MINXI_LLM_API_KEY 后可用 --llm",
         )
     )
+
+    engine = btclient.normalize_engine(cfg.anime_engine)
+    if engine == btclient.ENGINE_BUILTIN:
+        checks.append(
+            (
+                "BT下载",
+                "内置下载器",
+                f"纯标准库，监听端口 {cfg.bt_port}，最多 {cfg.bt_max_peers} 个节点，"
+                f"失败自动重试 {cfg.bt_max_retries} 次",
+            )
+        )
+    else:
+        probe = btclient.probe_bitcomet(cfg.bitcomet_dir)
+        checks.append(
+            (
+                "BT下载",
+                "比特彗星可用" if probe.ok else "比特彗星不可用",
+                probe.message if probe.message else "请在设置页填写 BitComet 程序目录",
+            )
+        )
 
     out(f"minxi {__version__}", "info")
     out("", "info")
@@ -1076,8 +1168,543 @@ def _cmd_ainame(args: argparse.Namespace, out: OutFn, *, apply: bool) -> int:
     return EXIT_FAILED
 
 
+def _cleanup_scan_json(scan: cleanup.CleanScan) -> dict:
+    return {
+        "root": str(scan.root),
+        "count": scan.total,
+        "size": scan.total_size,
+        "types": [
+            {"ext": stat.ext, "label": stat.label, "count": stat.count, "size": stat.size}
+            for stat in scan.types
+        ],
+        "skipped": [{"path": str(p), "reason": r} for p, r in scan.skipped],
+    }
+
+
+def _cmd_cleanup_scan(args: argparse.Namespace, out: OutFn) -> int:
+    scan = cleanup.scan(args.path, recursive=args.recursive)
+    if not scan.root.is_dir():
+        out(f"目录不存在：{scan.root}", "error")
+        return EXIT_FAILED
+
+    if args.json:
+        output.emit_json(_cleanup_scan_json(scan), out)
+        return EXIT_OK
+
+    out(f"目录    {scan.root}", "info")
+    out(f"子目录  {'包含' if args.recursive else '只看这一层'}", "info")
+    out("", "info")
+    out(scan.summary(), "ok" if scan.total else "warn")
+    if scan.types:
+        out("", "info")
+        rows = [
+            (stat.label, str(stat.count), cleanup.format_size(stat.size))
+            for stat in scan.types
+        ]
+        output.table(("类型", "数量", "体积"), rows, out)
+    if scan.skipped:
+        out("", "info")
+        out(f"跳过 {len(scan.skipped)} 个（无权限 / 符号链接等）", "warn")
+    return EXIT_OK
+
+
+def _cmd_cleanup_delete(args: argparse.Namespace, out: OutFn) -> int:
+    folder = Path(args.path).expanduser()
+    problem = cleanup.root_problem(folder)
+    if problem:
+        out(f"{problem}：{folder}", "error")
+        return EXIT_FAILED
+
+    if args.ext and args.all_types:
+        out("--ext 和 --all 只能选一个。", "error")
+        return EXIT_USAGE
+    exts = cleanup.split_exts(args.ext)
+    if not exts and not args.all_types:
+        out("必须用 --ext 指定要删的类型；确实要删全部就显式给 --all。", "error")
+        out("先跑 minxi cleanup scan <目录> 看看有哪些类型。", "info")
+        return EXIT_USAGE
+
+    scan = cleanup.scan(folder, recursive=args.recursive)
+    targets = (
+        list(scan.files)
+        if args.all_types
+        else [item for item in scan.files if item.ext in exts]
+    )
+    known = {stat.ext for stat in scan.types}
+    absent = [cleanup.ext_label(ext) for ext in exts if ext not in known]
+
+    mode = "移到回收站" if args.trash else "永久删除"
+    if not targets:
+        out(f"这个目录里没有可删的文件（要删：{' 全部类型' if args.all_types else ' '.join(cleanup.ext_label(e) for e in exts)}）", "warn")
+        if scan.types:
+            out("现有类型：" + " ".join(stat.label for stat in scan.types), "info")
+        return EXIT_OK
+
+    total_size = sum(item.size for item in targets)
+    if args.json and not args.yes:
+        output.emit_json(
+            {
+                "root": str(scan.root),
+                "mode": mode,
+                "dry_run": True,
+                "count": len(targets),
+                "size": total_size,
+                "files": [str(item.path) for item in targets],
+                "missing_types": absent,
+            },
+            out,
+        )
+        return EXIT_OK
+
+    out(f"目录    {scan.root}", "info")
+    out(f"动作    {mode}（{len(targets)} 个文件，{cleanup.format_size(total_size)}）", "info")
+    if absent:
+        out(f"没有这些类型：{' '.join(absent)}", "warn")
+    out("", "info")
+    rows = [
+        (str(index + 1).rjust(3), item.path.name, cleanup.format_size(item.size))
+        for index, item in enumerate(targets[:20])
+    ]
+    output.table(("序号", "文件名", "体积"), rows, out)
+    if len(targets) > 20:
+        out(f"…… 其余 {len(targets) - 20} 个略", "info")
+
+    if not args.yes:
+        out("", "info")
+        out(f"这是预演，没有动任何文件。确认后加 --yes 才会{mode}。", "warn")
+        return EXIT_OK
+
+    result = cleanup.delete_files(
+        [item.path for item in targets], to_trash=args.trash
+    )
+    if args.json:
+        output.emit_json(
+            {
+                "root": str(scan.root),
+                "mode": result.mode,
+                "dry_run": False,
+                "done": [str(p) for p in result.done],
+                "failed": [{"path": str(p), "reason": r} for p, r in result.failed],
+                "freed": result.freed,
+            },
+            out,
+        )
+        return EXIT_OK if not result.failed else EXIT_FAILED
+
+    out("", "info")
+    out(result.summary(), "ok" if not result.failed else "warn")
+    for path, reason in result.failed[:10]:
+        out(f"  失败 {path}：{reason}", "error")
+    if len(result.failed) > 10:
+        out(f"  ... 其余 {len(result.failed) - 10} 个", "error")
+    return EXIT_OK if not result.failed else EXIT_FAILED
+
+
 def lang_name(code: str) -> str:
     return lang.label(code)
+
+
+# ------------------------------------------------------------------ 动漫番剧搜索下载
+
+
+def _anime_sources(raw: str) -> tuple[str, ...]:
+    text = (raw or "").strip().lower()
+    if not text or text == "all":
+        return btsearch.PROVIDER_KEYS
+    return tuple(token.strip() for token in text.split(",") if token.strip())
+
+
+def _anime_engine(args_engine: str | None, cfg: config_mod.Config) -> str:
+    return btclient.normalize_engine(args_engine or cfg.anime_engine)
+
+
+def _anime_save_dir(args_save: str, cfg: config_mod.Config) -> Path:
+    return btclient.resolve_save_dir(args_save or cfg.anime_save_dir)
+
+
+def _release_json(release: btsearch.Release) -> dict:
+    return {
+        "provider": release.provider,
+        "title": release.title,
+        "page": release.page,
+        "torrent": release.torrent,
+        "magnet": release.magnet,
+        "size": release.size_text,
+        "date": release.date,
+        "category": release.category,
+        "publisher": release.publisher,
+        "seeders": release.seeders,
+        "leechers": release.leechers,
+        "downloads": release.downloads,
+        "source": release.source_text,
+    }
+
+
+def _cmd_anime_search(args: argparse.Namespace, out: OutFn) -> int:
+    query = " ".join(args.query).strip()
+    reports = btsearch.search(
+        query, sources=_anime_sources(args.source), limit=max(1, args.limit)
+    )
+    hits = [hit for report in reports for hit in report.releases]
+
+    if args.json:
+        output.emit_json(
+            {
+                "query": query,
+                "reports": [
+                    {
+                        "provider": report.provider,
+                        "label": report.label,
+                        "error": report.error,
+                        "releases": [_release_json(item) for item in report.releases],
+                    }
+                    for report in reports
+                ],
+            },
+            out,
+        )
+        return EXIT_OK if hits else EXIT_FAILED
+
+    out(f"关键词  {query}", "info")
+    out("", "info")
+    offset = 0
+    for report in reports:
+        out(f"■ {report.summary()}", "info" if report.ok else "error")
+        if report.error or not report.releases:
+            continue
+        rows = []
+        for index, release in enumerate(report.releases):
+            seeders = str(release.seeders) if release.seeders >= 0 else "—"
+            rows.append(
+                (
+                    str(offset + index + 1),
+                    _clip(release.title, 58),
+                    release.size_text,
+                    release.date,
+                    seeders,
+                    release.source_text,
+                )
+            )
+        offset += len(report.releases)
+        output.table(("序号", "标题", "大小", "日期", "做种", "下载"), rows, out)
+        out("", "info")
+
+    if not hits:
+        out("没有搜到结果。换关键词试试：中文名优先；Nyaa 用原名 / 罗马音更准。", "warn")
+        return EXIT_FAILED
+
+    out(f'取第 N 条并下载：minxi anime get "{query}" --index N --yes', "info")
+    return EXIT_OK
+
+
+def _cli_progress(stats: bt.BtStats) -> None:
+    """命令行进度：状态变化立刻打，下载中每 2 秒一行。"""
+    state = stats.state
+    now = time.monotonic()
+    last_state = _cli_progress.__dict__.get("state")
+    last_time = _cli_progress.__dict__.get("time", 0.0)
+    if state != last_state:
+        _cli_progress.__dict__["state"] = state
+        _cli_progress.__dict__["time"] = now
+        if state in (
+            bt.ST_VERIFYING,
+            bt.ST_CONNECTING,
+            bt.ST_PAUSED,
+            bt.ST_CANCELLED,
+            bt.ST_FAILED,
+            bt.ST_COMPLETED,
+        ):
+            _console_out(f"[{stats.state_label}] {stats.message}")
+        return
+    if state == bt.ST_DOWNLOADING and now - last_time >= 2.0:
+        _cli_progress.__dict__["time"] = now
+        _console_out(
+            f"  {stats.percent:5.1f}%  {bt.format_size(stats.downloaded)} / {bt.format_size(stats.total)}"
+            f"  {bt.format_speed(stats.speed)}  节点 {stats.peers}  剩余 {bt.format_eta(stats.eta)}"
+        )
+
+
+def _run_builtin_cli(
+    torrent_bytes: bytes,
+    *,
+    title: str,
+    save_dir: Path,
+    cfg: config_mod.Config,
+    timeout: float,
+    out: OutFn,
+) -> tuple[bool, dict]:
+    try:
+        detail = torrent_mod.parse_detail(torrent_bytes)
+    except torrent_mod.TorrentError as exc:
+        out(f"种子解析失败：{exc}", "error")
+        return False, {"ok": False, "error": str(exc)}
+
+    out(f"任务    {title or detail.name}", "info")
+    out(f"大小    {detail.size_text} · {detail.piece_count} 块 · 端口 {cfg.bt_port}", "info")
+    out(f"保存到  {bt.target_dir(detail, save_dir)}", "info")
+    out("", "info")
+
+    task_name = title or detail.name
+    max_retries = max(0, int(getattr(cfg, "bt_max_retries", 2)))
+    retry_base = max(0.0, float(getattr(cfg, "bt_retry_delay", 5)))
+    attempts = 0
+    while True:
+        _cli_progress.__dict__["state"] = None
+        stats = bt.BtDownloader(
+            detail,
+            save_dir,
+            port=cfg.bt_port,
+            max_peers=cfg.bt_max_peers,
+            on_update=_cli_progress,
+            idle_timeout=timeout if timeout and timeout > 0 else None,
+        ).run()
+        _cli_progress.__dict__["state"] = None
+
+        payload = {
+            "ok": stats.state == bt.ST_COMPLETED,
+            "state": stats.state,
+            "state_label": stats.state_label,
+            "name": stats.name,
+            "info_hash": stats.info_hash,
+            "total": stats.total,
+            "downloaded": stats.downloaded,
+            "percent": round(stats.percent, 1),
+            "save_dir": stats.save_dir,
+            "output_dir": stats.output_dir,
+            "error": stats.error,
+            "message": stats.message,
+            "retries": attempts,
+        }
+        if stats.state == bt.ST_COMPLETED:
+            out(f"下载完成：{stats.name}（{bt.format_size(stats.total)}）→ {stats.output_dir}", "ok")
+            return True, payload
+        if stats.state == bt.ST_PAUSED:
+            out("已暂停：已校验的分片已保留，下次重新运行时会先校验再续传。", "warn")
+            return False, payload
+        if stats.state == bt.ST_CANCELLED:
+            out("已取消。", "warn")
+            return False, payload
+
+        error = stats.error or stats.message or "未知错误"
+        if attempts < max_retries and not bt.is_permanent_failure(error):
+            attempts += 1
+            wait = retry_base * attempts
+            when = f"{wait:.0f} 秒后" if wait >= 1 else "马上"
+            out(
+                f"下载失败：{error}；{when}自动重试（第 {attempts}/{max_retries} 次）",
+                "warn",
+            )
+            if wait > 0:
+                time.sleep(wait)
+            continue
+
+        suffix = f"（已自动重试 {attempts} 次）" if attempts else ""
+        out(f"下载失败：{error}{suffix}", "error")
+        if bool(getattr(cfg, "bt_notify", True)):
+            out(
+                f"【提醒】下载没有完成：{task_name}。\n"
+                "可以在界面「动漫番剧搜索下载」页选中该任务点「继续」重试，或重新运行本命令。",
+                "error",
+            )
+        return False, payload
+
+
+def _download_release_cli(
+    release: btsearch.Release,
+    *,
+    cfg: config_mod.Config,
+    save_dir: Path,
+    engine: str,
+    timeout: float,
+    out: OutFn,
+) -> tuple[bool, dict]:
+    if engine == btclient.ENGINE_BITCOMET:
+        try:
+            target, resolved = btclient.prepare_target(release, config_mod.app_dir())
+            save_dir.mkdir(parents=True, exist_ok=True)
+            exe = btclient.launch_bitcomet(cfg.bitcomet_dir, target)
+        except (btsearch.SearchError, torrent_mod.TorrentError, btclient.ClientError, OSError) as exc:
+            out(f"交给比特彗星失败：{exc}", "error")
+            return False, {"ok": False, "engine": engine, "error": str(exc)}
+        shown = target if not target.lower().startswith("magnet:") else "磁力链接"
+        out(f"已交给比特彗星（{exe.name}）：{shown}", "ok")
+        out(f"下载目录由 BitComet 自己的设置决定；这里记录的保存目录：{save_dir}", "info")
+        return True, {
+            "ok": True,
+            "engine": engine,
+            "target": target,
+            "exe": str(exe),
+            "save_dir": str(save_dir),
+            "title": resolved.title,
+        }
+
+    try:
+        resolved, data = btsearch.fetch_torrent(release)
+    except btsearch.SearchError as exc:
+        out(f"获取种子失败：{exc}", "error")
+        return False, {"ok": False, "engine": engine, "error": str(exc)}
+    out(f"选中    {resolved.provider_name} · {resolved.title}", "info")
+    return _run_builtin_cli(
+        data,
+        title=resolved.title,
+        save_dir=save_dir,
+        cfg=cfg,
+        timeout=timeout,
+        out=out,
+    )
+
+
+def _cmd_anime_get(args: argparse.Namespace, out: OutFn) -> int:
+    cfg = config_mod.Config.load()
+    query = " ".join(args.query).strip()
+    engine = _anime_engine(args.engine, cfg)
+    save_dir = _anime_save_dir(args.save, cfg)
+
+    reports = btsearch.search(
+        query, sources=_anime_sources(args.source), limit=max(20, args.index)
+    )
+    hits = [hit for report in reports for hit in report.releases]
+    if not hits:
+        for report in reports:
+            if report.error:
+                out(f"{report.label}：{report.error}", "warn")
+        out("没有搜到结果，无法下载。", "error")
+        return EXIT_FAILED
+    if not 1 <= args.index <= len(hits):
+        out(f"--index 超出范围（1~{len(hits)}）", "error")
+        return EXIT_USAGE
+
+    release = hits[args.index - 1]
+    if args.json and not args.yes:
+        output.emit_json(
+            {
+                "preview": True,
+                "engine": engine,
+                "save_dir": str(save_dir),
+                "release": _release_json(release),
+            },
+            out,
+        )
+        return EXIT_OK
+
+    out(f"选中    {release.provider_name} · {release.title}", "info")
+    out(f"大小    {release.size_text} · {release.date or '日期未知'} · {release.source_text}", "info")
+    out(f"方式    {btclient.engine_label(engine)}", "info")
+    out(f"保存到  {save_dir}", "info")
+
+    if not args.yes:
+        out("", "info")
+        out("这是预演：确认后加 --yes 才会下载。", "info")
+        return EXIT_OK
+
+    ok, payload = _download_release_cli(
+        release, cfg=cfg, save_dir=save_dir, engine=engine, timeout=args.timeout, out=out
+    )
+    if args.json:
+        output.emit_json({**payload, "release": _release_json(release)}, out)
+    return EXIT_OK if ok else EXIT_FAILED
+
+
+def _cmd_anime_add(args: argparse.Namespace, out: OutFn) -> int:
+    cfg = config_mod.Config.load()
+    engine = _anime_engine(args.engine, cfg)
+    save_dir = _anime_save_dir(args.save, cfg)
+    target = args.target.strip()
+    lowered = target.lower()
+    out(f"方式    {btclient.engine_label(engine)}", "info")
+    out(f"保存到  {save_dir}", "info")
+
+    if lowered.startswith("magnet:"):
+        if engine != btclient.ENGINE_BITCOMET:
+            out(
+                "这是磁力链接：内置下载器需要 .torrent 种子文件，无法直接处理磁力。"
+                "可以在设置里把下载方式改成比特彗星，或用 --engine bitcomet 重试。",
+                "error",
+            )
+            return EXIT_FAILED
+        if not args.yes:
+            out("这是预演：确认后加 --yes 才会交给比特彗星。", "info")
+            return EXIT_OK
+        try:
+            save_dir.mkdir(parents=True, exist_ok=True)
+            exe = btclient.launch_bitcomet(cfg.bitcomet_dir, target)
+        except (btclient.ClientError, OSError) as exc:
+            out(f"交给比特彗星失败：{exc}", "error")
+            return EXIT_FAILED
+        out(f"已交给比特彗星（{exe.name}）：磁力链接", "ok")
+        if args.json:
+            output.emit_json({"ok": True, "engine": engine, "target": target, "exe": str(exe)}, out)
+        return EXIT_OK
+
+    if lowered.startswith(("http://", "https://")):
+        if not args.yes:
+            out("这是预演：确认后加 --yes 才会下载种子并开始。", "info")
+            return EXIT_OK
+        try:
+            data = subsearch._http_get(target, timeout=30)
+        except subsearch.SearchError as exc:
+            out(f"下载种子失败：{exc}", "error")
+            return EXIT_FAILED
+    else:
+        path = Path(target).expanduser()
+        if not path.is_file():
+            out(f"找不到种子文件：{path}", "error")
+            return EXIT_FAILED
+        if not args.yes:
+            if engine == btclient.ENGINE_BUILTIN:
+                try:
+                    detail = torrent_mod.read_detail(path)
+                    out(f"种子    {detail.name} · {detail.size_text} · {detail.piece_count} 块", "info")
+                except torrent_mod.TorrentError as exc:
+                    out(f"种子解析失败：{exc}", "error")
+                    return EXIT_FAILED
+            out("", "info")
+            out("这是预演：确认后加 --yes 才会开始。", "info")
+            return EXIT_OK
+        if engine == btclient.ENGINE_BITCOMET:
+            try:
+                save_dir.mkdir(parents=True, exist_ok=True)
+                exe = btclient.launch_bitcomet(cfg.bitcomet_dir, path.resolve())
+            except (btclient.ClientError, OSError) as exc:
+                out(f"交给比特彗星失败：{exc}", "error")
+                return EXIT_FAILED
+            out(f"已交给比特彗星（{exe.name}）：{path.name}", "ok")
+            if args.json:
+                output.emit_json(
+                    {"ok": True, "engine": engine, "target": str(path.resolve()), "exe": str(exe)},
+                    out,
+                )
+            return EXIT_OK
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            out(f"读取种子失败：{exc}", "error")
+            return EXIT_FAILED
+
+    if engine == btclient.ENGINE_BITCOMET:
+        try:
+            cached = btclient.cache_torrent_bytes(data, config_mod.app_dir())
+            save_dir.mkdir(parents=True, exist_ok=True)
+            exe = btclient.launch_bitcomet(cfg.bitcomet_dir, cached)
+        except (torrent_mod.TorrentError, btclient.ClientError, OSError) as exc:
+            out(f"交给比特彗星失败：{exc}", "error")
+            return EXIT_FAILED
+        out(f"已交给比特彗星（{exe.name}）：{cached.name}", "ok")
+        if args.json:
+            output.emit_json({"ok": True, "engine": engine, "target": str(cached), "exe": str(exe)}, out)
+        return EXIT_OK
+
+    ok, payload = _run_builtin_cli(
+        data,
+        title=args.title,
+        save_dir=save_dir,
+        cfg=cfg,
+        timeout=args.timeout,
+        out=out,
+    )
+    if args.json:
+        output.emit_json(payload, out)
+    return EXIT_OK if ok else EXIT_FAILED
 
 
 def _cmd_journal(out: OutFn) -> int:
@@ -1139,6 +1766,15 @@ def run(argv: list[str], out: OutFn | None = None) -> int:
         parser.parse_args(["split", "--help"])
         return EXIT_USAGE
 
+    if args.command == "cleanup":
+        verb = getattr(args, "verb", None)
+        if verb == "scan":
+            return _cmd_cleanup_scan(args, out)
+        if verb == "delete":
+            return _cmd_cleanup_delete(args, out)
+        parser.parse_args(["cleanup", "--help"])
+        return EXIT_USAGE
+
     if args.command == "ainame":
         verb = getattr(args, "verb", None)
         if verb == "plan":
@@ -1157,6 +1793,17 @@ def run(argv: list[str], out: OutFn | None = None) -> int:
         if verb == "grab":
             return _cmd_subcheck_grab(args, out)
         parser.parse_args(["subcheck", "--help"])
+        return EXIT_USAGE
+
+    if args.command == "anime":
+        verb = getattr(args, "verb", None)
+        if verb == "search":
+            return _cmd_anime_search(args, out)
+        if verb == "get":
+            return _cmd_anime_get(args, out)
+        if verb == "add":
+            return _cmd_anime_add(args, out)
+        parser.parse_args(["anime", "--help"])
         return EXIT_USAGE
 
     parser.print_help()

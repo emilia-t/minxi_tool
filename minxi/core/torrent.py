@@ -28,7 +28,14 @@ class TorrentError(ValueError):
     """种子解析失败，消息可直接展示给用户。"""
 
 
-def _decode(data: bytes, index: int, depth: int = 0) -> tuple[object, int]:
+def _decode(
+    data: bytes, index: int, depth: int = 0, spans: dict[str, tuple[int, int]] | None = None
+) -> tuple[object, int]:
+    """解码一个 bencode 值。
+
+    ``spans`` 只给内部用：顺手记下顶层 ``info`` 值在原始字节里的起止位置，
+    info_hash 必须按原始字节算 SHA1——重新编码有可能和原种子字节不一致。
+    """
     if depth > _MAX_DEPTH:
         raise TorrentError("种子嵌套层数异常")
     if index >= len(data):
@@ -52,7 +59,7 @@ def _decode(data: bytes, index: int, depth: int = 0) -> tuple[object, int]:
                 raise TorrentError("列表缺少结束符")
             if data[index : index + 1] == b"e":
                 return items, index + 1
-            value, index = _decode(data, index, depth + 1)
+            value, index = _decode(data, index, depth + 1, spans)
             items.append(value)
 
     if tag == b"d":
@@ -63,10 +70,13 @@ def _decode(data: bytes, index: int, depth: int = 0) -> tuple[object, int]:
                 raise TorrentError("字典缺少结束符")
             if data[index : index + 1] == b"e":
                 return mapping, index + 1
-            key, index = _decode(data, index, depth + 1)
+            key, index = _decode(data, index, depth + 1, spans)
             if not isinstance(key, bytes):
                 raise TorrentError("字典的键不是字符串")
-            value, index = _decode(data, index, depth + 1)
+            value_start = index
+            value, index = _decode(data, index, depth + 1, spans)
+            if spans is not None and depth == 0 and key == b"info":
+                spans["info"] = (value_start, index)
             mapping[key] = value
 
     if tag.isdigit():
@@ -241,3 +251,206 @@ def read(path: str | Path) -> TorrentMeta:
     except OSError as exc:
         raise TorrentError(f"读不到种子文件：{exc}") from exc
     return parse(data)
+
+
+# ---------------------------------------------------------------- 完整种子（BT 下载用）
+
+# 有些客户端用 attr=p 标出填充文件（BEP 47），bencode 种子里的 padding 名也按填充处理
+_PAD_ATTR = b"p"
+
+
+def bdecode(data: bytes) -> object:
+    """公开的 bencode 解码入口（tracker 响应等）。"""
+    value, _index = _decode(data, 0)
+    return value
+
+
+def bencode(value: object) -> bytes:
+    """公开的 bencode 编码入口。"""
+    return _encode(value)
+
+
+@dataclass(frozen=True)
+class TorrentEntry:
+    """完整种子里的一个文件：带相对路径、大小和在拼接数据流里的起始偏移。"""
+
+    path: str
+    size: int
+    offset: int
+    index: int
+    pad: bool = False
+
+    @property
+    def name(self) -> str:
+        return self.path.rsplit("/", 1)[-1]
+
+
+@dataclass
+class TorrentDetail:
+    """BT 下载器需要的全部种子信息：分片哈希、文件布局、tracker 列表。"""
+
+    name: str
+    info_hash: bytes
+    piece_length: int
+    piece_hashes: list[bytes]
+    files: list[TorrentEntry]
+    announce: str = ""
+    trackers: list[str] = field(default_factory=list)
+    comment: str = ""
+    created_by: str = ""
+    private: bool = False
+
+    @property
+    def info_hash_hex(self) -> str:
+        return self.info_hash.hex().upper()
+
+    @property
+    def total_size(self) -> int:
+        return sum(item.size for item in self.files)
+
+    @property
+    def piece_count(self) -> int:
+        return len(self.piece_hashes)
+
+    @property
+    def size_text(self) -> str:
+        total = float(self.total_size)
+        for unit in ("B", "KB", "MB", "GB"):
+            if total < 1024 or unit == "GB":
+                if unit == "B":
+                    return f"{int(total)} B"
+                return f"{total:.1f} {unit}"
+            total /= 1024
+        return f"{total:.1f} GB"
+
+    def piece_size(self, index: int) -> int:
+        """第 index 块的实际长度（最后一块通常短一些）。"""
+        if index < 0 or index >= len(self.piece_hashes):
+            raise IndexError(index)
+        if index == len(self.piece_hashes) - 1:
+            tail = self.total_size - self.piece_length * index
+            return tail if 0 < tail <= self.piece_length else self.piece_length
+        return self.piece_length
+
+    @property
+    def single_file(self) -> bool:
+        return len(self.files) == 1 and self.files[0].path == self.name
+
+    def data_files(self) -> list[TorrentEntry]:
+        return [item for item in self.files if not item.pad]
+
+
+def _is_pad_entry(entry: dict, path: str) -> bool:
+    attr = entry.get(b"attr")
+    if isinstance(attr, bytes) and _PAD_ATTR in attr:
+        return True
+    return _PADDING in path
+
+
+def parse_detail(data: bytes) -> TorrentDetail:
+    """解析完整种子，供内置 BT 下载器使用。任何结构异常都抛 ``TorrentError``。"""
+    if not data:
+        raise TorrentError("种子内容为空")
+    spans: dict[str, tuple[int, int]] = {}
+    root, _index = _decode(data, 0, 0, spans)
+    if not isinstance(root, dict):
+        raise TorrentError("种子根节点不是字典")
+    info = root.get(b"info")
+    if not isinstance(info, dict):
+        raise TorrentError("种子缺少 info 段")
+    span = spans.get("info")
+    if span is None:
+        raise TorrentError("无法定位 info 段，算不出 info_hash")
+    info_hash = hashlib.sha1(data[span[0] : span[1]]).digest()
+
+    piece_length = info.get(b"piece length")
+    if not isinstance(piece_length, int) or piece_length <= 0:
+        raise TorrentError("种子缺少有效的 piece length")
+    pieces_raw = info.get(b"pieces")
+    if not isinstance(pieces_raw, bytes) or not pieces_raw or len(pieces_raw) % 20:
+        raise TorrentError("种子的 pieces 字段缺失或长度不是 20 的倍数")
+    piece_hashes = [pieces_raw[i : i + 20] for i in range(0, len(pieces_raw), 20)]
+
+    name = _text(info.get(b"name.utf-8") or info.get(b"name"))
+    entries: list[TorrentEntry] = []
+    offset = 0
+    listed = info.get(b"files")
+    if isinstance(listed, list):
+        for raw in listed:
+            if not isinstance(raw, dict):
+                continue
+            length = raw.get(b"length")
+            if not isinstance(length, int) or length < 0:
+                continue
+            parts = raw.get(b"path.utf-8") or raw.get(b"path")
+            if not isinstance(parts, list):
+                continue
+            path = "/".join(_text(part) for part in parts if isinstance(part, bytes))
+            if not path:
+                continue
+            entries.append(
+                TorrentEntry(
+                    path=path,
+                    size=length,
+                    offset=offset,
+                    index=len(entries),
+                    pad=_is_pad_entry(raw, path),
+                )
+            )
+            offset += length
+    else:
+        length = info.get(b"length")
+        if not isinstance(length, int) or length < 0 or not name:
+            raise TorrentError("单文件种子缺少 length 或 name")
+        entries.append(TorrentEntry(path=name, size=length, offset=0, index=0))
+        offset = length
+
+    if not entries or offset <= 0:
+        raise TorrentError("种子里没有有效文件")
+    if not name:
+        name = entries[0].path.split("/", 1)[0]
+    expected = (offset + piece_length - 1) // piece_length
+    if expected != len(piece_hashes):
+        raise TorrentError(
+            f"种子分片数不符：按文件大小应为 {expected} 块，pieces 里却有 {len(piece_hashes)} 块"
+        )
+
+    trackers: list[str] = []
+    announce = _text(root.get(b"announce")).strip()
+    if announce:
+        trackers.append(announce)
+    tiers = root.get(b"announce-list")
+    if isinstance(tiers, list):
+        for tier in tiers:
+            if isinstance(tier, list):
+                for item in tier:
+                    url = _text(item).strip()
+                    if url and url not in trackers:
+                        trackers.append(url)
+    for url in list(trackers):
+        scheme = url.split(":", 1)[0].lower()
+        if scheme not in ("http", "https", "udp"):
+            trackers.remove(url)
+    trackers = [url for url in trackers if url.startswith(("http://", "https://", "udp://"))]
+
+    return TorrentDetail(
+        name=name,
+        info_hash=info_hash,
+        piece_length=piece_length,
+        piece_hashes=piece_hashes,
+        files=entries,
+        announce=announce,
+        trackers=trackers,
+        comment=_text(root.get(b"comment") or root.get(b"comment.utf-8")),
+        created_by=_text(root.get(b"created by")),
+        private=bool(info.get(b"private")),
+    )
+
+
+def read_detail(path: str | Path) -> TorrentDetail:
+    target = Path(path).expanduser()
+    try:
+        data = target.read_bytes()
+    except OSError as exc:
+        raise TorrentError(f"读不到种子文件：{exc}") from exc
+    return parse_detail(data)

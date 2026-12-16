@@ -28,6 +28,8 @@ from .. import __version__, app
 from ..cli.main import run as run_command
 from ..core import config as config_mod
 from .ainame_view import AiRenameView
+from .anime_view import AnimeView
+from .cleanup_view import CleanupView
 from .console import ConsoleWidget
 from .rename_view import RenameView
 from .settings_view import SettingsView
@@ -116,6 +118,9 @@ class MainWindow(QMainWindow):
         self.ainame_view.settings_requested.connect(self._open_settings)
         self.split_view = SplitView(self.console, self.cfg, self)
         self.subcheck_view = SubcheckView(self.console, self.cfg, self)
+        self.cleanup_view = CleanupView(self.console, self.cfg, self)
+        self.anime_view = AnimeView(self.console, self.cfg, self)
+        self.anime_view.settings_requested.connect(self._open_settings)
         self.settings_view = SettingsView(self.cfg, self.console, self)
 
         self.stack = QStackedWidget(self)
@@ -123,6 +128,8 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.ainame_view)
         self.stack.addWidget(self.split_view)
         self.stack.addWidget(self.subcheck_view)
+        self.stack.addWidget(self.cleanup_view)
+        self.stack.addWidget(self.anime_view)
         self.stack.addWidget(self.settings_view)
         self.stack.setCurrentWidget(self.rename_view)
 
@@ -170,6 +177,15 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.subcheck_view)
             self.statusBar().showMessage("MKV剧集字幕检查")
             return
+        if key == "cleanup":
+            self.stack.setCurrentWidget(self.cleanup_view)
+            self.statusBar().showMessage("文件批量删除")
+            return
+        if key == "anime":
+            self.anime_view.refresh_settings()
+            self.stack.setCurrentWidget(self.anime_view)
+            self.statusBar().showMessage("动漫番剧搜索下载")
+            return
         if key == "settings":
             self.settings_view.reload()
             self.stack.setCurrentWidget(self.settings_view)
@@ -207,6 +223,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):  # noqa: N802 - Qt 命名
         self.cfg.console_height = max(80, self.splitter.sizes()[1])
+        try:
+            self.anime_view.shutdown()
+        except Exception:  # noqa: BLE001 - 退出时别因为下载线程卡住关窗
+            pass
         try:
             self.cfg.save()
         except OSError:

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>ACG.RIP</title>
+    <link>https://acg.rip</link>
+    <description>ACG.RIP RSS</description>
+    <item>
+      <title>[LoliHouse] 葬送的芙莉莲 / Sousou no Frieren - 01 [WebRip 1080p HEVC-10bit AAC][简繁日内封字幕]</title>
+      <link>https://acg.rip/t/241234</link>
+      <description><![CDATA[<p>[LoliHouse] 葬送的芙莉莲 - 01</p>]]></description>
+      <author>LoliHouse</author>
+      <category>动画</category>
+      <pubDate>Fri, 29 Sep 2023 18:00:00 +0800</pubDate>
+      <enclosure url="https://acg.rip/t/241234.torrent" length="45000" type="application/x-bittorrent"/>
+      <guid>https://acg.rip/t/241234</guid>
+    </item>
+    <item>
+      <title>[ANi] 葬送的芙莉莲 - 02 [1080P][Baha][WEB-DL][AAC AVC][CHT]</title>
+      <link>https://acg.rip/t/241235</link>
+      <description>没有 enclosure 的条目：种子直链从详情链接推出来</description>
+      <author>ANi</author>
+      <category>动画</category>
+      <pubDate>Sat, 30 Sep 2023 18:00:00 +0800</pubDate>
+      <guid>https://acg.rip/t/241235</guid>
+    </item>
+  </channel>
+</rss>

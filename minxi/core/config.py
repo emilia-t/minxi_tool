@@ -104,6 +104,26 @@ class Config:
     # 字幕在线搜索：记住勾选的来源，免得每次重选
     subsearch_sources: list[str] = field(default_factory=lambda: ["assrt", "dmhy"])
     subsearch_overwrite: bool = False
+    # 文件批量删除记住的目录、递归开关与类型排序方式
+    cleanup_dir: str = ""
+    cleanup_recursive: bool = True
+    cleanup_sort: str = "count"
+    # 动漫番剧搜索下载：来源勾选、保存目录、下载方式（builtin 内置 / bitcomet）
+    anime_sources: list[str] = field(
+        default_factory=lambda: ["dmhy", "mikan", "nyaa", "acgrip"]
+    )
+    anime_save_dir: str = ""
+    anime_engine: str = "builtin"
+    # 比特彗星程序目录（含 BitComet.exe 的文件夹，或 exe 的完整路径）
+    bitcomet_dir: str = ""
+    # 内置 BT 下载器的监听端口与单任务最大节点连接数
+    bt_port: int = 6881
+    bt_max_peers: int = 50
+    # 下载失败自动重试：最多重试次数（0 = 不重试）、每次重试的基础等待秒数（第 n 次等 n 倍）
+    bt_max_retries: int = 2
+    bt_retry_delay: int = 5
+    # 下载失败时通过系统托盘通知 + 任务栏闪烁提醒
+    bt_notify: bool = True
     # 运行日志输出目录；留空表示默认 %APPDATA%\minxi\logs
     log_dir: str = ""
 

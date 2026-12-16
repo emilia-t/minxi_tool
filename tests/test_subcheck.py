@@ -272,9 +272,9 @@ class TestGroupHeadText(_Base):
         )
 
     def test_uses_filtered_subset(self) -> None:
-        # 勾「只看无字幕」时，组头也该只报剩下那几集
+        # 按了「仅显示缺字幕」时，组头也该只报剩下那几集
         group = self._group()
-        only_missing = [entry for entry in group.episodes if not entry.ok]
+        only_missing = subcheck.filter_episodes(group.episodes, subcheck.FILTER_MISSING)
         self.assertEqual(
             subcheck.group_head_text(group, only_missing), f"{SHOW} · 2 集 · 缺 02/03"
         )
@@ -300,6 +300,42 @@ class TestGroupHeadText(_Base):
         group = subcheck.scan(self.root).groups[0]
         self.assertEqual(
             subcheck.group_head_text(group), f"{SHOW} · 10 集 · 缺 10 集"
+        )
+
+
+class TestFilterEpisodes(_Base):
+    """两个筛选按钮背后的逻辑：只挑行，不改结论，也不重扫。"""
+
+    def _entries(self) -> list[subcheck.EpisodeCheck]:
+        self.video(1)
+        self.subtitle(1)            # 仅外挂
+        self.video(2, embedded=("chi",))  # 内嵌
+        self.video(3)               # 无字幕
+        return subcheck.scan(self.root).entries
+
+    def test_all_keeps_everything(self) -> None:
+        entries = self._entries()
+        self.assertEqual(len(subcheck.filter_episodes(entries)), len(entries))
+        # 认不出的筛选值按「全部」处理，界面两个按钮都不按时也走这条路
+        self.assertEqual(len(subcheck.filter_episodes(entries, "whatever")), len(entries))
+
+    def test_missing_keeps_only_without_subtitle(self) -> None:
+        entries = self._entries()
+        kept = subcheck.filter_episodes(entries, subcheck.FILTER_MISSING)
+        self.assertEqual([entry.episode_label for entry in kept], ["03"])
+
+    def test_has_keeps_only_with_subtitle(self) -> None:
+        entries = self._entries()
+        kept = subcheck.filter_episodes(entries, subcheck.FILTER_HAS)
+        self.assertEqual([entry.episode_label for entry in kept], ["01", "02"])
+
+    def test_returns_new_list(self) -> None:
+        # 界面会就地对返回的列表排序，不能把报告里的原始顺序弄乱
+        entries = self._entries()
+        kept = subcheck.filter_episodes(entries)
+        kept.reverse()
+        self.assertEqual(
+            [entry.episode_label for entry in entries], ["01", "02", "03"]
         )
 
 

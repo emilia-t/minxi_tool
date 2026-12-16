@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Mikan Project - Search</title>
+    <link>https://mikanani.me</link>
+    <description>Mikan RSS</description>
+    <item>
+      <title>[ANi] 葬送的芙莉莲 - 01 [1080P][Baha][WEB-DL][AAC AVC][CHT]</title>
+      <link>https://mikanani.me/Home/Episode/abcdef0123456789abcdef0123456789abcdef01</link>
+      <description><![CDATA[<p>葬送的芙莉莲 第 01 话</p>]]></description>
+      <enclosure type="application/x-bittorrent" length="35678901" url="https://mikanani.me/Download/20230929/abcdef0123456789abcdef0123456789abcdef01.torrent"/>
+      <pubDate>Fri, 29 Sep 2023 12:00:00 +0800</pubDate>
+      <guid isPermaLink="false">mikan:abcdef0123456789abcdef0123456789abcdef01</guid>
+    </item>
+    <item>
+      <title>[喵萌奶茶屋&amp;LoliHouse] 葬送的芙莉莲 / Sousou no Frieren - 02 [WebRip 1080p HEVC-10bit AAC][简繁日内封]</title>
+      <link>https://mikanani.me/Home/Episode/1111111122222222333333334444444455555555</link>
+      <description>旧版 torrent 块写法</description>
+      <torrent>
+        <link>https://mikanani.me/Download/20231006/1111111122222222333333334444444455555555.torrent</link>
+        <contentLength>42100000</contentLength>
+        <pubDate>2023-10-06T12:30:00+08:00</pubDate>
+      </torrent>
+      <pubDate>Fri, 06 Oct 2023 12:30:00 +0800</pubDate>
+      <guid isPermaLink="false">mikan:1111111122222222333333334444444455555555</guid>
+    </item>
+  </channel>
+</rss>

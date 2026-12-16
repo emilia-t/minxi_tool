@@ -4,8 +4,8 @@
 每一集挂在它下面。父节点左侧的三角可以收起整部作品——查字幕时最常做的事
 就是「这部番到底缺哪几集」，收起后一屏能装下十几部，缺得多的直接浮出来。
 
-「只看无字幕」是一个纯前端筛选：扫描结果拿到后不再重扫，勾选只是换一种呈现，
-因为重新读一遍容器没有新信息，却要多等一次。
+「仅显示缺字幕 / 仅显示有字幕」是纯前端筛选：扫描结果拿到后不再重扫，
+按下只换一种呈现——缺的那几集挑出来补，或者把补好的挑出来核对。再按一下取消。
 """
 
 from __future__ import annotations
@@ -111,9 +111,34 @@ class SubcheckView(QWidget):
         self.scan_btn.setDefault(True)
         self.scan_btn.clicked.connect(self.scan_all)
 
-        self.only_missing = QCheckBox("只看无字幕", self)
-        self.only_missing.setToolTip("扫描结果已经拿到了，这里只是换个看法，不会重新扫描")
-        self.only_missing.toggled.connect(self._fill_table)
+        # 两个筛选按钮是互斥的：按下去只留那一半，再按一下取消（看全部）。
+        # 扫描结果已经在手上了，这里只是换个看法，不会重扫。
+        self.filter_missing_btn = QPushButton("仅显示缺字幕", self)
+        self.filter_missing_btn.setToolTip(
+            "只留没有字幕的集（无字幕 / 疑似外挂 / 读取失败）；再点一下看全部"
+        )
+        self.filter_missing_btn.setCheckable(True)
+        self.filter_missing_btn.clicked.connect(
+            lambda: self._on_filter_clicked(subcheck.FILTER_MISSING)
+        )
+
+        self.filter_has_btn = QPushButton("仅显示有字幕", self)
+        self.filter_has_btn.setToolTip(
+            "只留有字幕的集（内嵌或外挂都算）；再点一下看全部"
+        )
+        self.filter_has_btn.setCheckable(True)
+        self.filter_has_btn.clicked.connect(
+            lambda: self._on_filter_clicked(subcheck.FILTER_HAS)
+        )
+
+        for button in (self.filter_missing_btn, self.filter_has_btn):
+            # 按下态用主题的高亮色（和左侧工具条的选中项一致），浅色 / 深色下都看得清
+            button.setStyleSheet(
+                "QPushButton { padding: 2px 10px; }"
+                "QPushButton:checked {"
+                " background: palette(highlight);"
+                " color: palette(highlighted-text); }"
+            )
 
         # 折叠/展开全部：作品多的时候，收起后一屏能横向对比每部番缺多少集
         self.collapse_btn = QPushButton("全部折叠", self)
@@ -153,7 +178,8 @@ class SubcheckView(QWidget):
         # 第二行是「怎么看结果」：筛选 + 折叠 + 打开 + 导出
         view_bar = QHBoxLayout()
         view_bar.setSpacing(8)
-        view_bar.addWidget(self.only_missing)
+        view_bar.addWidget(self.filter_missing_btn)
+        view_bar.addWidget(self.filter_has_btn)
         view_bar.addWidget(self.collapse_btn)
         view_bar.addStretch(1)
         view_bar.addWidget(self.search_btn)
@@ -165,6 +191,7 @@ class SubcheckView(QWidget):
             "扫一遍目录，按作品分组列出每个视频的内嵌字幕轨与外挂字幕文件。"
             "点作品左边的三角可以收起整部番；点表头可以换排序——"
             "点「结论」一次，没字幕的排最前面。"
+            "「仅显示缺字幕」「仅显示有字幕」把表分成两半，再按一下看全部。"
             "选中一行或整部作品后点「在线搜字幕」，可以去伪射手 / 动漫花园找字幕并补进来。"
             "「硬字幕」（压在画面里的那种）在容器里没有痕迹，这里不去猜。",
             self,
@@ -271,7 +298,8 @@ class SubcheckView(QWidget):
         self._busy = busy
         for widget in (
             self.scan_btn, self.recursive, self.embedded,
-            self.external, self.only_missing, self.open_btn,
+            self.external, self.filter_missing_btn, self.filter_has_btn,
+            self.open_btn,
         ):
             widget.setEnabled(not busy)
         self.csv_btn.setEnabled(not busy and bool(self._report and self._report.total))
@@ -540,7 +568,7 @@ class SubcheckView(QWidget):
 
         同一部番的特典可能被拆成多个同名同目录的组（OVA 一组、NC 一组……），
         只靠前两项会互相顶掉，所以带上组的第一个视频——它在 scan 之后是固定的，
-        勾「只看无字幕」也不会变。
+        按哪个筛选按钮看都不会变。
         """
         head = group.episodes[0].video.name if group.episodes else ""
         return f"{group.parent}\x00{group.title}\x00{head}"
@@ -594,19 +622,35 @@ class SubcheckView(QWidget):
             self._sync_collapse_btn()
             self._update_open_selected()
 
+    def _filter_mode(self) -> str:
+        """当前按哪一半看：缺字幕 / 有字幕 / 全部。"""
+        if self.filter_missing_btn.isChecked():
+            return subcheck.FILTER_MISSING
+        if self.filter_has_btn.isChecked():
+            return subcheck.FILTER_HAS
+        return subcheck.FILTER_ALL
+
+    def _on_filter_clicked(self, mode: str) -> None:
+        """两个按钮互斥；再点一下已经按下的那个就取消筛选。"""
+        if mode == subcheck.FILTER_MISSING:
+            wanted = self.filter_missing_btn.isChecked()
+            self.filter_has_btn.setChecked(False)
+            self.filter_missing_btn.setChecked(wanted)
+        else:
+            wanted = self.filter_has_btn.isChecked()
+            self.filter_missing_btn.setChecked(False)
+            self.filter_has_btn.setChecked(wanted)
+        self._fill_table()
+
     def _build_tree(
         self, report: subcheck.CheckReport, collapsed: set[str]
     ) -> None:
-        only_missing = self.only_missing.isChecked()
+        mode = self._filter_mode()
         # 先把每组要显示的行排好，再决定组的先后：按「结论」排序时，
         # 组头也要跟着动，否则最该看的那部作品还沉在下面。
         blocks: list[tuple[tuple, subcheck.EpisodeGroup, list[subcheck.EpisodeCheck]]] = []
         for group in report.groups:
-            episodes = (
-                [entry for entry in group.episodes if not entry.ok]
-                if only_missing
-                else list(group.episodes)
-            )
+            episodes = subcheck.filter_episodes(group.episodes, mode)
             if not episodes:
                 continue
             episodes.sort(key=self._entry_key, reverse=self._sort_desc)
@@ -623,8 +667,11 @@ class SubcheckView(QWidget):
             node.setFirstColumnSpanned(True)
 
             folder = self._relative_folder(report, group)
-            # 收起时也想知道缺的是哪几集，所以缺集号写进组头（文案规则在 core 里）
-            node.setText(0, subcheck.group_head_text(group, episodes, folder))
+            # 收起时也想知道缺的是哪几集，所以缺集号写进组头（文案规则在 core 里）。
+            # 只看「有字幕」时组头仍按整部作品写：屏上只剩有字幕的那几集，
+            # 组头再报「全部有字幕」就成了假话——这部番其实还缺着几集。
+            head = group.episodes if mode == subcheck.FILTER_HAS else episodes
+            node.setText(0, subcheck.group_head_text(group, head, folder))
             node.setToolTip(
                 0, f"{group.parent}\n{group.header_text()}\n单击左侧三角收起/展开"
             )
@@ -651,9 +698,13 @@ class SubcheckView(QWidget):
             pending.append((node, key))
 
         if shown == 0:
+            empty = {
+                subcheck.FILTER_MISSING: "所有视频都有字幕",
+                subcheck.FILTER_HAS: "没有带字幕的视频（全都缺字幕）",
+            }.get(mode, "没有可显示的视频")
             item = QTreeWidgetItem()
             item.setFirstColumnSpanned(True)
-            item.setText(0, "所有视频都有字幕")
+            item.setText(0, empty)
             item.setForeground(0, self.palette().color(QPalette.Mid))
             item.setFlags(Qt.ItemIsEnabled)
             pending.append((item, ""))

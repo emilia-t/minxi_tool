@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core import btclient
 from ..core import config as config_mod
 from ..core import llm, logfile
 from .console import ConsoleWidget
@@ -229,6 +231,123 @@ class SettingsView(QWidget):
         self.restart_hint.hide()
         layout.addWidget(self.restart_hint)
 
+        # ---------------------------------------------------------- BT 下载器
+        layout.addWidget(_rule(body))
+        layout.addWidget(_section("动漫番剧下载 / BT 下载器", body))
+        layout.addWidget(
+            _hint(
+                "「动漫番剧搜索下载」用哪种方式下载：\n"
+                "· 内置下载器：minxi_tool 自己下载（纯标准库），进度、暂停、续传都在任务表里；\n"
+                "· 比特彗星：把 .torrent 文件或磁力链接交给本机安装的 BitComet。",
+                body,
+            )
+        )
+
+        self.engine_combo = QComboBox(body)
+        self.engine_combo.addItem("内置下载器（无需外部程序）", btclient.ENGINE_BUILTIN)
+        self.engine_combo.addItem("比特彗星 BitComet（外部程序）", btclient.ENGINE_BITCOMET)
+        self.engine_combo.setToolTip("默认使用内置下载器；需要下载磁力链接时可切换为比特彗星")
+
+        self.bitcomet_edit = QLineEdit(body)
+        self.bitcomet_edit.setPlaceholderText(
+            "例如 C:\\Program Files\\BitComet（含 BitComet.exe 的文件夹）"
+        )
+        self.bitcomet_edit.setClearButtonEnabled(True)
+        bitcomet_browse = QPushButton("浏览…", body)
+        bitcomet_browse.clicked.connect(self._pick_bitcomet_dir)
+        bitcomet_check = QPushButton("检测", body)
+        bitcomet_check.setToolTip("检查这个目录里有没有 BitComet.exe")
+        bitcomet_check.clicked.connect(self._check_bitcomet)
+
+        bitcomet_row = QHBoxLayout()
+        bitcomet_row.setSpacing(6)
+        bitcomet_row.addWidget(self.bitcomet_edit, 1)
+        bitcomet_row.addWidget(bitcomet_browse)
+        bitcomet_row.addWidget(bitcomet_check)
+
+        self.anime_dir_edit = QLineEdit(body)
+        self.anime_dir_edit.setPlaceholderText(str(btclient.default_download_dir()))
+        self.anime_dir_edit.setClearButtonEnabled(True)
+        anime_browse = QPushButton("浏览…", body)
+        anime_browse.clicked.connect(self._pick_anime_dir)
+
+        anime_dir_row = QHBoxLayout()
+        anime_dir_row.setSpacing(6)
+        anime_dir_row.addWidget(self.anime_dir_edit, 1)
+        anime_dir_row.addWidget(anime_browse)
+
+        self.bt_port = QSpinBox(body)
+        self.bt_port.setRange(1024, 65535)
+        self.bt_port.setMaximumWidth(100)
+        self.bt_port.setToolTip("内置下载器向 tracker 报告 / 监听的端口；被占用时换一个即可")
+        self.bt_max_peers = QSpinBox(body)
+        self.bt_max_peers.setRange(5, 200)
+        self.bt_max_peers.setMaximumWidth(90)
+        self.bt_max_peers.setToolTip("单个内置下载任务同时连接的节点上限")
+
+        bt_row = QHBoxLayout()
+        bt_row.setSpacing(6)
+        bt_row.addWidget(QLabel("BT 端口", body))
+        bt_row.addWidget(self.bt_port)
+        bt_row.addSpacing(10)
+        bt_row.addWidget(QLabel("最大连接节点数", body))
+        bt_row.addWidget(self.bt_max_peers)
+        bt_row.addStretch(1)
+
+        self.bt_retries = QSpinBox(body)
+        self.bt_retries.setRange(0, 10)
+        self.bt_retries.setSpecialValueText("不自动重试")
+        self.bt_retries.setMaximumWidth(110)
+        self.bt_retries.setToolTip("内置下载器失败后自动重新开始的次数；0 表示失败就停")
+        self.bt_retry_delay = QSpinBox(body)
+        self.bt_retry_delay.setRange(1, 600)
+        self.bt_retry_delay.setSuffix(" 秒")
+        self.bt_retry_delay.setMaximumWidth(96)
+        self.bt_retry_delay.setToolTip("第 1 次重试前等待的秒数；第 n 次等 n 倍（5 秒、10 秒……）")
+        self.bt_notify = QCheckBox("下载失败时提醒（托盘通知 + 任务栏闪烁）", body)
+        self.bt_notify.setToolTip("自动重试用完后仍然失败时提醒；不勾也会在任务表里标红并写进终端")
+
+        retry_row = QHBoxLayout()
+        retry_row.setSpacing(6)
+        retry_row.addWidget(QLabel("失败自动重试", body))
+        retry_row.addWidget(self.bt_retries)
+        retry_row.addSpacing(10)
+        retry_row.addWidget(QLabel("每次重试等待", body))
+        retry_row.addWidget(self.bt_retry_delay)
+        retry_row.addSpacing(10)
+        retry_row.addWidget(self.bt_notify)
+        retry_row.addStretch(1)
+
+        bt_grid = QGridLayout()
+        bt_grid.setHorizontalSpacing(10)
+        bt_grid.setVerticalSpacing(8)
+        bt_grid.addWidget(QLabel("下载方式", body), 0, 0)
+        bt_grid.addWidget(self.engine_combo, 0, 1)
+        bt_grid.addWidget(QLabel("BitComet 程序目录", body), 1, 0)
+        bt_grid.addLayout(bitcomet_row, 1, 1)
+        bt_grid.addWidget(QLabel("下载保存目录", body), 2, 0)
+        bt_grid.addLayout(anime_dir_row, 2, 1)
+        bt_grid.addWidget(QLabel("内置下载器", body), 3, 0)
+        bt_grid.addLayout(bt_row, 3, 1)
+        bt_grid.addWidget(QLabel("失败与提醒", body), 4, 0)
+        bt_grid.addLayout(retry_row, 4, 1)
+        bt_grid.setColumnStretch(1, 1)
+        layout.addLayout(bt_grid)
+
+        self.bt_status = QLabel("", body)
+        self.bt_status.setWordWrap(True)
+        layout.addWidget(self.bt_status)
+        layout.addWidget(
+            _hint(
+                "BitComet 目录填安装文件夹（里面有 BitComet.exe）或直接填 exe 的完整路径，"
+                "保存前会检查一次。下载保存目录留空则用默认位置。\n"
+                "自动重试只对内置下载器生效：第 n 次重试前等待 n ×「每次重试等待」秒；"
+                "重试用完仍失败才提醒（任务表标红 + 托盘通知 + 任务栏闪烁）。",
+                body,
+            )
+        )
+        self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+
         # ---------------------------------------------------------- 动作
         self.save_btn = QPushButton("保存文件设置", body)
         self.save_btn.setDefault(True)
@@ -279,6 +398,31 @@ class SettingsView(QWidget):
 
         self.log_edit.setText(self.cfg.log_dir)
         self._refresh_path_note()
+
+        self.engine_combo.blockSignals(True)
+        engine_index = self.engine_combo.findData(
+            btclient.normalize_engine(self.cfg.anime_engine)
+        )
+        self.engine_combo.setCurrentIndex(max(0, engine_index))
+        self.engine_combo.blockSignals(False)
+        self.bitcomet_edit.setText(self.cfg.bitcomet_dir)
+        self.anime_dir_edit.setText(self.cfg.anime_save_dir)
+        self.anime_dir_edit.setPlaceholderText(str(btclient.default_download_dir()))
+        self.bt_port.setValue(max(1024, min(65535, int(self.cfg.bt_port or 6881))))
+        self.bt_max_peers.setValue(max(5, min(200, int(self.cfg.bt_max_peers or 50))))
+        self.bt_retries.setValue(max(0, min(10, int(getattr(self.cfg, "bt_max_retries", 2)))))
+        self.bt_retry_delay.setValue(
+            max(1, min(600, int(getattr(self.cfg, "bt_retry_delay", 5) or 5)))
+        )
+        self.bt_notify.setChecked(bool(getattr(self.cfg, "bt_notify", True)))
+        if (
+            btclient.normalize_engine(self.cfg.anime_engine) == btclient.ENGINE_BITCOMET
+            and self.cfg.bitcomet_dir.strip()
+        ):
+            probe = btclient.probe_bitcomet(self.cfg.bitcomet_dir)
+            self._set_bt_status(probe.text(), "ok" if probe.ok else "warn")
+        else:
+            self._set_bt_status("", "")
 
         if os.environ.get("MINXI_LLM_API_KEY", "").strip():
             self._set_status("检测到环境变量 MINXI_LLM_API_KEY，实际调用会优先用它。", "warn")
@@ -368,6 +512,42 @@ class SettingsView(QWidget):
         stored = "" if path == logfile.default_log_dir() else str(path)
         return stored, path, ""
 
+    # ------------------------------------------------------------------ BT 下载器
+
+    def _pick_bitcomet_dir(self) -> None:
+        start = self.bitcomet_edit.text().strip() or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(
+            self, "选择比特彗星程序目录（含 BitComet.exe）", start
+        )
+        if chosen:
+            self.bitcomet_edit.setText(chosen)
+            self._check_bitcomet()
+
+    def _pick_anime_dir(self) -> None:
+        start = self.anime_dir_edit.text().strip() or str(btclient.default_download_dir())
+        chosen = QFileDialog.getExistingDirectory(self, "选择动漫下载保存目录", start)
+        if chosen:
+            self.anime_dir_edit.setText(chosen)
+
+    def _check_bitcomet(self) -> btclient.BitCometProbe:
+        probe = btclient.probe_bitcomet(self.bitcomet_edit.text())
+        self._set_bt_status(probe.text(), "ok" if probe.ok else "warn")
+        return probe
+
+    def _set_bt_status(self, text: str, level: str) -> None:
+        colors = {"ok": "#2e8c57", "warn": "#b0761a", "error": "#c44040", "": "palette(mid)"}
+        self.bt_status.setStyleSheet(f"color: {colors.get(level, 'palette(mid)')};")
+        self.bt_status.setText(text)
+
+    def _on_engine_changed(self, _index: int) -> None:
+        engine = btclient.normalize_engine(self.engine_combo.currentData())
+        if engine == btclient.ENGINE_BUILTIN:
+            self._set_bt_status("当前：内置下载器，不需要配置 BitComet。", "")
+        elif self.bitcomet_edit.text().strip():
+            self._check_bitcomet()
+        else:
+            self._set_bt_status("当前：比特彗星。请填写 BitComet 程序目录后点「检测」。", "warn")
+
     # ------------------------------------------------------------------ 动作
 
     def _collect(self) -> llm.LlmConfig | None:
@@ -392,6 +572,35 @@ class SettingsView(QWidget):
         llm_cfg = self._collect()
         if llm_cfg is None:
             return
+
+        engine = btclient.normalize_engine(self.engine_combo.currentData())
+        bitcomet_dir = self.bitcomet_edit.text().strip()
+        if engine == btclient.ENGINE_BITCOMET:
+            probe = btclient.probe_bitcomet(bitcomet_dir)
+            if not probe.ok:
+                self._set_status(
+                    f"比特彗星不可用：{probe.message}。请改对目录，或把下载方式换成内置下载器。",
+                    "error",
+                )
+                self._set_bt_status(probe.text(), "error")
+                return
+        anime_dir_value = ""
+        anime_dir_raw = self.anime_dir_edit.text().strip()
+        if anime_dir_raw:
+            expanded = btclient.resolve_save_dir(anime_dir_raw)
+            if not expanded.is_absolute():
+                self._set_status(
+                    "下载保存目录要填绝对路径，例如 D:\\Anime，或留空使用默认目录。", "error"
+                )
+                return
+            try:
+                expanded.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                self._set_status(f"下载保存目录不可用：{exc}", "error")
+                return
+            anime_dir_value = (
+                anime_dir_raw if expanded != btclient.default_download_dir() else ""
+            )
 
         log_value, _log_dir, problem = self._resolve_log_dir()
         if problem:
@@ -433,6 +642,14 @@ class SettingsView(QWidget):
         self.cfg.llm_api_key = self.key_edit.text().strip()
         self.cfg.llm_max_items = self.max_items.value()
         self.cfg.log_dir = log_value
+        self.cfg.anime_engine = engine
+        self.cfg.bitcomet_dir = bitcomet_dir
+        self.cfg.anime_save_dir = anime_dir_value
+        self.cfg.bt_port = self.bt_port.value()
+        self.cfg.bt_max_peers = self.bt_max_peers.value()
+        self.cfg.bt_max_retries = self.bt_retries.value()
+        self.cfg.bt_retry_delay = self.bt_retry_delay.value()
+        self.cfg.bt_notify = self.bt_notify.isChecked()
 
         if moving:
             ok, message, old_path = config_mod.relocate(target, self.cfg)

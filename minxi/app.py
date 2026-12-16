@@ -31,11 +31,23 @@ TOOLS: tuple[ToolSpec, ...] = (
         "扫描目录，整理每个视频有没有字幕（内嵌 / 外挂），缺的可以在线搜来补齐",
         ready=True,
     ),
+    ToolSpec(
+        "cleanup",
+        "文件批量删除",
+        "按文件类型统计目录内容，勾选后删除或丢进回收站",
+        ready=True,
+    ),
+    ToolSpec(
+        "anime",
+        "动漫番剧搜索下载",
+        "多站搜索动漫 BT 种子：内置下载器直接下，也可交给比特彗星",
+        ready=True,
+    ),
 )
 
 SYSTEM_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("presets", "预设管理", "查看与编辑工具预设"),
-    ToolSpec("settings", "设置", "在线 AI 服务、默认目录、编码", ready=True),
+    ToolSpec("settings", "设置", "在线 AI 服务、BT 下载器、默认目录、编码", ready=True),
 )
 
 

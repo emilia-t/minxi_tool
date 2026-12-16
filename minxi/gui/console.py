@@ -44,6 +44,12 @@ HELP_TEXT = """可用命令
     可选：--no-recursive 不进子目录，--ext ass,mkv 只处理这些类型（none 表示无后缀）
   split scan <字幕目录> [-r] [--mode auto|style|line|inline] [--out 目录]
   split run  <字幕目录> [--langs zh,ja] [--strip-fonts] [--overwrite] --yes
+  subcheck scan <视频目录> [-r] [--csv 文件]     检查每个视频有没有字幕
+  subcheck search "作品名" [--source assrt,dmhy]  在线搜字幕
+  subcheck grab "作品名" --index N --video-dir 目录 --yes
+  cleanup scan <目录> [-r]                       按文件类型统计数量与体积
+  cleanup delete <目录> --ext mkv,srt [-r] [--trash] --yes
+            不给 --yes 只预演；--trash 丢回收站，否则永久删除
   doctor                                        环境自检
   ui                                            打开图形界面
   clear                                         清空终端
