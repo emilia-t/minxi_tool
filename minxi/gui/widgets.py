@@ -32,12 +32,14 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QSplitter,
     QSplitterHandle,
     QStyle,
@@ -501,6 +503,27 @@ class RailToggle(QAbstractButton):
             )
             painter.restore()
         painter.end()
+
+
+# ------------------------------------------------------------------ 滚轮防护输入部件
+
+
+class NoWheelComboBox(QComboBox):
+    """不随鼠标滚轮切换选项的下拉框。
+
+    滚轮事件直接忽略，交给外层滚动区滚动页面，避免滚动设置页时误改选项；
+    点击展开的弹出列表仍可用滚轮浏览，键盘上下键也照常切换。
+    """
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        event.ignore()
+
+
+class NoWheelSpinBox(QSpinBox):
+    """不随鼠标滚轮增减数值的数值输入框（键盘输入、上下箭头与按钮不受影响）。"""
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        event.ignore()
 
 
 # ------------------------------------------------------------------ 图标导航轨

@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -25,7 +24,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -36,7 +34,7 @@ from ..core import llm, logfile
 from . import theme
 from .console import ConsoleWidget
 from .task import Task
-from .widgets import page_header, set_variant
+from .widgets import NoWheelComboBox, NoWheelSpinBox, page_header, set_variant
 
 PRESETS: tuple[tuple[str, str, str], ...] = (
     # (名称, 接口地址, 模型)
@@ -203,7 +201,7 @@ class SettingsView(QWidget):
         key_row.addWidget(self.key_edit, 1)
         key_row.addWidget(self.show_key)
 
-        self.max_items = QSpinBox(body)
+        self.max_items = NoWheelSpinBox(body)
         self.max_items.setRange(5, 300)
         self.max_items.setMaximumWidth(90)
         self.max_items.setValue(max(5, min(300, cfg.llm_max_items)))
@@ -311,7 +309,7 @@ class SettingsView(QWidget):
             )
         )
 
-        self.engine_combo = QComboBox(body)
+        self.engine_combo = NoWheelComboBox(body)
         self.engine_combo.addItem("内置下载器（无需外部程序）", btclient.ENGINE_BUILTIN)
         self.engine_combo.addItem("比特彗星 BitComet（外部程序）", btclient.ENGINE_BITCOMET)
         self.engine_combo.setToolTip("默认使用内置下载器；需要下载磁力链接时可切换为比特彗星")
@@ -344,11 +342,11 @@ class SettingsView(QWidget):
         anime_dir_row.addWidget(self.anime_dir_edit, 1)
         anime_dir_row.addWidget(anime_browse)
 
-        self.bt_port = QSpinBox(body)
+        self.bt_port = NoWheelSpinBox(body)
         self.bt_port.setRange(1024, 65535)
         self.bt_port.setMaximumWidth(100)
         self.bt_port.setToolTip("内置下载器向 tracker 报告 / 监听的端口；被占用时换一个即可")
-        self.bt_max_peers = QSpinBox(body)
+        self.bt_max_peers = NoWheelSpinBox(body)
         self.bt_max_peers.setRange(5, 200)
         self.bt_max_peers.setMaximumWidth(90)
         self.bt_max_peers.setToolTip("单个内置下载任务同时连接的节点上限")
@@ -362,12 +360,12 @@ class SettingsView(QWidget):
         bt_row.addWidget(self.bt_max_peers)
         bt_row.addStretch(1)
 
-        self.bt_retries = QSpinBox(body)
+        self.bt_retries = NoWheelSpinBox(body)
         self.bt_retries.setRange(0, 10)
         self.bt_retries.setSpecialValueText("不自动重试")
         self.bt_retries.setMaximumWidth(110)
         self.bt_retries.setToolTip("内置下载器失败后自动重新开始的次数；0 表示失败就停")
-        self.bt_retry_delay = QSpinBox(body)
+        self.bt_retry_delay = NoWheelSpinBox(body)
         self.bt_retry_delay.setRange(1, 600)
         self.bt_retry_delay.setSuffix(" 秒")
         self.bt_retry_delay.setMaximumWidth(96)
