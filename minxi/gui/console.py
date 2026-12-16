@@ -2,6 +2,9 @@
 
 它承载的是本工具自己的命令语言，不是系统 shell —— 这样 GUI 与 CLI
 永远共用同一套内核，也避开了 Windows 上伪终端那一堆坑。
+
+样式属于「夜航 · 剪辑台」：深墨底 #080C11、等宽 12px、青绿提示符 $、
+命令蓝、成功青绿、提醒琥珀、错误浅红。
 """
 
 from __future__ import annotations
@@ -9,10 +12,10 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import (
     QColor,
-    QFontDatabase,
-    QPalette,
+    QFont,
     QTextCharFormat,
     QTextCursor,
+    QTextOption,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -25,12 +28,15 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import logfile
+from . import theme
 
 LEVEL_COLORS = {
-    "cmd": QColor(96, 128, 168),
-    "ok": QColor(46, 140, 87),
-    "warn": QColor(176, 118, 26),
-    "error": QColor(196, 64, 64),
+    "info": QColor("#C2D0DD"),
+    "muted": QColor("#8FA3B7"),
+    "cmd": QColor(theme.BLUE),
+    "ok": QColor("#55D2B7"),
+    "warn": QColor("#E8B15A"),
+    "error": QColor("#FF8585"),
 }
 
 HELP_TEXT = """可用命令
@@ -83,54 +89,78 @@ class ConsoleWidget(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("consolePane")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._history: list[str] = []
         self._cursor = 0
 
-        mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
-        mono.setPointSizeF(9.5)
+        mono = theme.ui_font(12, mono=True)
 
         self.output = QPlainTextEdit(self)
         self.output.setObjectName("console")
         self.output.setReadOnly(True)
         self.output.setMaximumBlockCount(5000)
-        self.output.setFrameShape(QFrame.NoFrame)
+        self.output.setFrameShape(QFrame.Shape.NoFrame)
         self.output.setFont(mono)
+        self.output.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.output.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.output.document().setDocumentMargin(0)
         self.output.setPlaceholderText("命令输出会显示在这里")
 
         self.prompt = QLabel("$", self)
-        self.prompt.setContentsMargins(2, 0, 4, 0)
+        self.prompt.setObjectName("termPrompt")
+        self.prompt.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.input = QLineEdit(self)
-        self.input.setFrame(False)
+        self.input.setObjectName("termInput")
         self.input.setFont(mono)
         self.input.setPlaceholderText("输入命令后回车；输入 help 查看用法")
         self.input.returnPressed.connect(self._on_return)
         self.input.installEventFilter(self)
 
-        bar = QHBoxLayout()
-        bar.setContentsMargins(4, 2, 0, 2)
-        bar.setSpacing(0)
-        bar.addWidget(self.prompt)
-        bar.addWidget(self.input, 1)
+        bar = QWidget(self)
+        bar.setObjectName("termBar")
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        bar.setFixedHeight(39)
+        bar_layout = QHBoxLayout(bar)
+        bar_layout.setContentsMargins(14, 0, 14, 0)
+        bar_layout.setSpacing(6)
+        bar_layout.addWidget(self.prompt, 0)
+        bar_layout.addWidget(self.input, 1)
+
+        out_wrap = QVBoxLayout()
+        out_wrap.setContentsMargins(14, 12, 14, 8)
+        out_wrap.setSpacing(0)
+        out_wrap.addWidget(self.output)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 4)
-        layout.setSpacing(2)
-        layout.addWidget(self.output, 1)
-        layout.addLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(out_wrap, 1)
+        layout.addWidget(bar, 0)
 
     def write(self, text: str, level: str = "info") -> None:
+        cursor = self.output.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+
         fmt = QTextCharFormat()
         if level in LEVEL_COLORS:
             fmt.setForeground(LEVEL_COLORS[level])
         else:
-            fmt.setForeground(self.palette().color(QPalette.Text))
+            fmt.setForeground(QColor(theme.TEXT_2))
 
-        cursor = self.output.textCursor()
-        cursor.movePosition(QTextCursor.End)
+        if level == "cmd" and text.startswith("$ "):
+            prompt_fmt = QTextCharFormat(fmt)
+            prompt_fmt.setForeground(QColor(theme.TEAL))
+            prompt_fmt.setFontWeight(QFont.Weight.Bold)
+            cursor.insertText("$", prompt_fmt)
+            cursor.insertText(" " + text[2:], fmt)
+        else:
+            cursor.insertText(text, fmt)
+        cursor.insertText("\n", fmt)
+
+        cursor.movePosition(QTextCursor.MoveOperation.End)
         self.output.setTextCursor(cursor)
-        self.output.setCurrentCharFormat(fmt)
-        self.output.insertPlainText(text + "\n")
         self.output.ensureCursorVisible()
         logfile.write(level, text)
 
@@ -138,7 +168,7 @@ class ConsoleWidget(QWidget):
         self.write(f"$ minxi {_quote_argv(argv)}", "cmd")
 
     def focus_input(self) -> None:
-        self.input.setFocus(Qt.ShortcutFocusReason)
+        self.input.setFocus(Qt.FocusReason.ShortcutFocusReason)
         self.input.selectAll()
 
     def _on_return(self) -> None:
@@ -161,12 +191,12 @@ class ConsoleWidget(QWidget):
         self.submitted.emit(text)
 
     def eventFilter(self, obj, event):  # noqa: N802 - Qt 命名
-        if obj is self.input and event.type() == QEvent.KeyPress:
+        if obj is self.input and event.type() == QEvent.Type.KeyPress:
             key = event.key()
-            if key == Qt.Key_Up:
+            if key == Qt.Key.Key_Up:
                 self._recall(-1)
                 return True
-            if key == Qt.Key_Down:
+            if key == Qt.Key.Key_Down:
                 self._recall(1)
                 return True
         return super().eventFilter(obj, event)

@@ -96,7 +96,7 @@ D:\minxi_tool\
 │  │  └─ config.py             # 配置读写（支持搬到别处，指针文件间接定位）
 │  ├─ cli\                     # 命令解析、输出格式（table / json）
 │  └─ gui\                     # Qt 界面
-│     ├─ main_window.py        # 三区骨架、左侧菜单、页面切换
+│     ├─ main_window.py        # 顶栏 + 图标轨 + 页面 + 右侧终端坞（夜航 · 剪辑台）
 │     ├─ rename_view.py        # 字幕预配工作台
 │     ├─ ainame_view.py        # 文件批量重命名AI（含子目录 + 类型勾选 + 差异高亮 + 状态表）
 │     ├─ split_view.py         # 多语言字幕拆分工作台
@@ -105,7 +105,9 @@ D:\minxi_tool\
 │     ├─ anime_view.py         # 动漫番剧搜索下载（搜索表 + 下载任务表）
 │     ├─ notify.py             # 桌面提醒：系统托盘通知 + 任务栏闪烁
 │     ├─ settings_view.py      # 在线 AI 服务 + 文件位置 + BT 下载器（目录 / 重试 / 提醒）
-│     ├─ console.py            # 中下终端
+│     ├─ console.py            # 右侧命令终端
+│     ├─ theme.py              # 夜航主题：色板 / 字体 / 全局 QSS
+│     ├─ widgets.py            # 顶栏、图标轨、指标条、运行步骤面板
 │     └─ task.py               # 后台任务，避免界面卡死
 ├─ tests\                      # 标准库 unittest
 ├─ docs\

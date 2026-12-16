@@ -30,8 +30,10 @@ from PySide6.QtWidgets import (
 from ..core import btclient
 from ..core import config as config_mod
 from ..core import llm, logfile
+from . import theme
 from .console import ConsoleWidget
 from .task import Task
+from .widgets import page_header, set_variant
 
 PRESETS: tuple[tuple[str, str, str], ...] = (
     # (名称, 接口地址, 模型)
@@ -43,9 +45,7 @@ PRESETS: tuple[tuple[str, str, str], ...] = (
 
 def _section(title: str, parent: QWidget) -> QLabel:
     label = QLabel(title, parent)
-    font = label.font()
-    font.setBold(True)
-    label.setFont(font)
+    label.setProperty("role", "section")
     return label
 
 
@@ -60,7 +60,8 @@ def _rule(parent: QWidget) -> QFrame:
     line = QFrame(parent)
     line.setFrameShape(QFrame.HLine)
     line.setFrameShadow(QFrame.Plain)
-    line.setStyleSheet("color: palette(mid);")
+    line.setFixedHeight(1)
+    line.setStyleSheet("color: #1F2C3A; background: #1F2C3A; border: none;")
     return line
 
 
@@ -72,22 +73,25 @@ class SettingsView(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("page")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.cfg = cfg
         self.console = console
         self._tasks: list[Task] = []
         self._pending_restart = False
 
         body = QWidget()
+        body.setObjectName("settingsBody")
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
 
-        title = QLabel("设置", body)
-        font = title.font()
-        font.setPointSizeF(font.pointSizeF() + 2.5)
-        font.setBold(True)
-        title.setFont(font)
-        layout.addWidget(title)
+        layout.addWidget(
+            page_header(
+                "设置",
+                "在线 AI 服务、文件位置与 BT 下载器；文件位置里的日志目录保存后立即生效。",
+            )
+        )
 
         # ---------------------------------------------------------- AI 服务
         layout.addWidget(_section("在线 AI 服务", body))
@@ -224,9 +228,9 @@ class SettingsView(QWidget):
         self.restart_hint = QLabel("", body)
         self.restart_hint.setWordWrap(True)
         self.restart_hint.setStyleSheet(
-            "color: #b0761a; background: rgba(176,118,26,0.12);"
-            " border: 1px solid rgba(176,118,26,0.35); border-radius: 4px;"
-            " padding: 6px 8px;"
+            f"color: {theme.AMBER}; background: rgba(242,182,90,0.10);"
+            " border: 1px solid rgba(242,182,90,0.35); border-radius: 6px;"
+            " padding: 7px 10px;"
         )
         self.restart_hint.hide()
         layout.addWidget(self.restart_hint)
@@ -351,7 +355,9 @@ class SettingsView(QWidget):
         # ---------------------------------------------------------- 动作
         self.save_btn = QPushButton("保存文件设置", body)
         self.save_btn.setDefault(True)
+        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self.save)
+        set_variant(self.save_btn, "primary")
 
         self.test_btn = QPushButton("测试AI连接", body)
         self.test_btn.clicked.connect(self.test)
@@ -382,7 +388,8 @@ class SettingsView(QWidget):
         scroll.viewport().setAutoFillBackground(False)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(22, 20, 22, 18)
+        outer.setSpacing(0)
         outer.addWidget(scroll)
 
         self.reload()
@@ -448,7 +455,7 @@ class SettingsView(QWidget):
         self.path_note.setText(f"当前配置文件（{label}）：{config_mod.config_path()}")
 
     def _set_status(self, text: str, level: str) -> None:
-        colors = {"ok": "#2e8c57", "warn": "#b0761a", "error": "#c44040", "": "palette(mid)"}
+        colors = {"ok": "#55D2B7", "warn": theme.AMBER, "error": "#FF8585", "": "palette(mid)"}
         color = colors.get(level, "palette(mid)")
         self.status.setStyleSheet(f"color: {color};")
         self.status.setText(text)
@@ -535,7 +542,7 @@ class SettingsView(QWidget):
         return probe
 
     def _set_bt_status(self, text: str, level: str) -> None:
-        colors = {"ok": "#2e8c57", "warn": "#b0761a", "error": "#c44040", "": "palette(mid)"}
+        colors = {"ok": "#55D2B7", "warn": theme.AMBER, "error": "#FF8585", "": "palette(mid)"}
         self.bt_status.setStyleSheet(f"color: {colors.get(level, 'palette(mid)')};")
         self.bt_status.setText(text)
 

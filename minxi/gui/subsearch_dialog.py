@@ -35,15 +35,17 @@ from PySide6.QtWidgets import (
 
 from ..core import config as config_mod
 from ..core import subsearch
+from . import theme
 from .console import ConsoleWidget
 from .task import Task
+from .widgets import page_header, set_variant
 
 COLUMNS = ("来源", "标题", "说明", "日期")
 WIDTHS = (128, None, 250, 96)
-ROW_HEIGHT = 26
+ROW_HEIGHT = 30
 
 # 标题里明确写了「外挂」的行用绿色标出来，扫一眼就知道该选哪条
-COLOR_GOOD = QColor(46, 140, 87)
+COLOR_GOOD = theme.Q_OK
 
 
 class SubsearchDialog(QDialog):
@@ -86,7 +88,9 @@ class SubsearchDialog(QDialog):
 
         self.search_btn = QPushButton("搜索", self)
         self.search_btn.setDefault(True)
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.search_btn.clicked.connect(self.search)
+        set_variant(self.search_btn, "primary")
 
         top = QHBoxLayout()
         top.setSpacing(8)
@@ -141,6 +145,7 @@ class SubsearchDialog(QDialog):
                 header.setSectionResizeMode(index, QHeaderView.Interactive)
                 self.table.setColumnWidth(index, width)
         header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         # --- 底部动作 ---
         self.grab_btn = QPushButton("下载并补齐", self)
@@ -181,8 +186,15 @@ class SubsearchDialog(QDialog):
         bottom.addWidget(close_btn)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(8)
+        layout.addWidget(
+            page_header(
+                "在线搜字幕",
+                "按作品名搜索字幕；伪射手给字幕文件，动漫花园给种子。",
+                dialog=True,
+            )
+        )
         layout.addLayout(top)
         layout.addLayout(source_row)
         layout.addWidget(self.scope)

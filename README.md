@@ -660,7 +660,7 @@ minxi/
 │  └─ config.py   配置读写（支持搬到别处）
 ├─ cli/           命令行：参数解析与分发
 ├─ gui/           Qt 界面（按需导入）
-│  ├─ main_window.py   三区外壳与左侧菜单
+│  ├─ main_window.py   顶栏 + 图标轨 + 页面 + 右侧终端坞（夜航 · 剪辑台）
 │  ├─ rename_view.py   字幕预配工作台（两个目录 + 预览表）
 │  ├─ ainame_view.py   文件批量重命名AI（含子目录 + 类型勾选 + 需求 + 预览表）
 │  ├─ split_view.py    多语言字幕拆分工作台
@@ -670,9 +670,12 @@ minxi/
 │  ├─ anime_view.py   动漫番剧搜索下载（搜索表 + 下载任务表）
 │  ├─ notify.py       桌面提醒（系统托盘通知 + 任务栏闪烁）
 │  ├─ settings_view.py 在线 AI 服务 + 文件位置 + BT 下载器（目录 / 重试 / 提醒）
-│  ├─ console.py       命令终端
+│  ├─ console.py       右侧命令终端（实时回显 + 等价命令）
+│  ├─ theme.py         夜航主题：色板 / 字体 / 全局 QSS
+│  ├─ widgets.py       顶栏、图标轨、指标条、运行步骤面板等公共控件
+│  ├─ assets/          勾选 / 展开箭头等 SVG 小图标
 │  └─ task.py          后台任务，避免界面卡死
-└─ app.py         工具注册表，左侧菜单由它生成
+└─ app.py         工具注册表，导航轨与页面由它生成
 minxi.bat         启动入口：双击开界面，带参数走命令行
 setup-runtime.bat 重建内置运行时（仅新克隆时需要）
 runtime/          便携 Python + PySide6，约 242 MB，不入库

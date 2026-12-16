@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -36,13 +36,15 @@ from PySide6.QtWidgets import (
 
 from ..core import config as config_mod
 from ..core import lang, split
+from . import theme
 from .console import ConsoleWidget
 from .task import Task
+from .widgets import page_header, set_variant
 
-COLOR_OK = QColor(46, 140, 87)
-COLOR_IDLE = QColor(128, 128, 128)
-COLOR_BAD = QColor(196, 64, 64)
-COLOR_APPLIED = QColor(48, 104, 180)
+COLOR_OK = theme.Q_OK
+COLOR_IDLE = theme.Q_IDLE
+COLOR_BAD = theme.Q_BAD
+COLOR_APPLIED = theme.Q_AI
 
 MODE_CHOICES = (
     (split.MODE_AUTO, "自动（先样式，再按行，最后按分隔符）"),
@@ -60,6 +62,8 @@ class SplitView(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("page")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.console = console
         self.cfg = cfg
         self._scan: split.ScanResult | None = None
@@ -71,11 +75,13 @@ class SplitView(QWidget):
         self.dir_edit = QLineEdit(self)
         self.dir_edit.setPlaceholderText("字幕所在目录（.ass / .ssa / .srt / .vtt）")
         self.dir_edit.setText(cfg.split_dir)
+        self.dir_edit.setCursorPosition(0)
         self.dir_edit.setClearButtonEnabled(True)
 
         self.out_edit = QLineEdit(self)
         self.out_edit.setPlaceholderText("留空 = 与源文件同目录")
         self.out_edit.setText(cfg.split_out_dir)
+        self.out_edit.setCursorPosition(0)
         self.out_edit.setClearButtonEnabled(True)
 
         dir_browse = QPushButton("浏览…", self)
@@ -107,6 +113,7 @@ class SplitView(QWidget):
 
         self.scan_btn = QPushButton("扫描预览", self)
         self.scan_btn.setDefault(True)
+        self.scan_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.scan_btn.clicked.connect(self.scan_all)
 
         self.overwrite = QCheckBox("覆盖同名", self)
@@ -119,7 +126,9 @@ class SplitView(QWidget):
 
         self.apply_btn = QPushButton("执行拆分", self)
         self.apply_btn.setEnabled(False)
+        self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_btn.clicked.connect(self.apply_now)
+        set_variant(self.apply_btn, "primary")
 
         self.open_btn = QPushButton("打开输出目录", self)
         self.open_btn.clicked.connect(self.open_output)
@@ -154,7 +163,7 @@ class SplitView(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.verticalHeader().setDefaultSectionSize(30)
 
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -165,14 +174,21 @@ class SplitView(QWidget):
         header.setSectionResizeMode(3, QHeaderView.Interactive)
         self.table.setColumnWidth(3, 250)
         header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         self.summary = QLabel("尚未扫描", self)
         self.summary.setStyleSheet("color: palette(mid);")
         self.summary.setWordWrap(True)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(8)
+        layout.addWidget(
+            page_header(
+                "多语言字幕批量拆分",
+                "一个双语字幕拆成每种语言一份；原文件不动，输出就近或指定目录。",
+            )
+        )
         layout.addLayout(grid)
         layout.addLayout(bar)
         layout.addWidget(self.hint)

@@ -38,16 +38,18 @@ from PySide6.QtWidgets import (
 
 from ..core import bt, btclient, btmanager, btsearch, torrent as torrent_mod
 from ..core import config as config_mod
+from . import theme
 from .console import ConsoleWidget
 from .notify import TrayNotifier
 from .task import Task
+from .widgets import page_header, set_variant
 
-COLOR_OK = QColor(46, 140, 87)
-COLOR_WARN = QColor(176, 118, 26)
-COLOR_BAD = QColor(196, 64, 64)
-COLOR_RUN = QColor(48, 104, 180)
-COLOR_IDLE = QColor(128, 128, 128)
-COLOR_EXT = QColor(107, 79, 160)
+COLOR_OK = theme.Q_OK
+COLOR_WARN = theme.Q_WARN
+COLOR_BAD = theme.Q_BAD
+COLOR_RUN = theme.Q_RUN
+COLOR_IDLE = theme.Q_IDLE
+COLOR_EXT = theme.Q_EXT
 
 SEARCH_LIMIT = 20  # 每个来源最多取几条
 POLL_MS = 400  # 任务表轮询间隔
@@ -91,6 +93,8 @@ class AnimeView(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("page")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.console = console
         self.cfg = cfg
         self._tasks: list[Task] = []
@@ -118,7 +122,9 @@ class AnimeView(QWidget):
 
         self.search_btn = QPushButton("搜索", self)
         self.search_btn.setDefault(True)
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.search_btn.clicked.connect(self.search)
+        set_variant(self.search_btn, "primary")
 
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
@@ -155,7 +161,7 @@ class AnimeView(QWidget):
         self.results.setWordWrap(False)
         self.results.setTextElideMode(Qt.ElideRight)
         self.results.verticalHeader().setVisible(False)
-        self.results.verticalHeader().setDefaultSectionSize(24)
+        self.results.verticalHeader().setDefaultSectionSize(30)
         self.results.itemSelectionChanged.connect(self._update_result_buttons)
         self.results.cellDoubleClicked.connect(lambda _r, _c: self.download_selected())
         header = self.results.horizontalHeader()
@@ -166,6 +172,7 @@ class AnimeView(QWidget):
                 header.setSectionResizeMode(index, QHeaderView.Interactive)
                 self.results.setColumnWidth(index, width)
         header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.results.setHorizontalHeaderLabels(list(RESULT_COLUMNS))
 
         self.result_status = _muted("输入关键词后点「搜索」。双击结果或点「下载选中」加入下载。", self)
@@ -198,6 +205,7 @@ class AnimeView(QWidget):
         # ============================================================ 下半区：下载任务
         self.save_edit = QLineEdit(self)
         self.save_edit.setText(cfg.anime_save_dir)
+        self.save_edit.setCursorPosition(0)
         self.save_edit.setClearButtonEnabled(True)
         self.save_edit.setToolTip("留空则保存到默认目录")
         self.save_edit.textChanged.connect(self._update_save_placeholder)
@@ -235,7 +243,7 @@ class AnimeView(QWidget):
         self.tasks.setWordWrap(False)
         self.tasks.setTextElideMode(Qt.ElideMiddle)
         self.tasks.verticalHeader().setVisible(False)
-        self.tasks.verticalHeader().setDefaultSectionSize(24)
+        self.tasks.verticalHeader().setDefaultSectionSize(30)
         self.tasks.itemSelectionChanged.connect(self._update_task_buttons)
         task_header = self.tasks.horizontalHeader()
         for index, width in enumerate(TASK_WIDTHS):
@@ -245,6 +253,7 @@ class AnimeView(QWidget):
                 task_header.setSectionResizeMode(index, QHeaderView.Interactive)
                 self.tasks.setColumnWidth(index, width)
         task_header.setHighlightSections(False)
+        task_header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.tasks.setHorizontalHeaderLabels(list(TASK_COLUMNS))
 
         self.task_status = _muted("还没有下载任务。", self)
@@ -293,9 +302,16 @@ class AnimeView(QWidget):
         splitter.setSizes([330, 250])
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(0)
-        layout.addWidget(splitter)
+        layout.addWidget(
+            page_header(
+                "动漫番剧搜索下载",
+                "多站搜索动漫 BT 种子：内置下载器直接下，也可交给比特彗星。",
+            )
+        )
+        layout.addSpacing(4)
+        layout.addWidget(splitter, 1)
 
         # 任务轮询：只刷新任务表；结果表不重绘
         self._timer = QTimer(self)

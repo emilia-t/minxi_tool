@@ -33,20 +33,22 @@ from PySide6.QtWidgets import (
 
 from ..core import config as config_mod
 from ..core import fs, subcheck, subsearch
+from . import theme
 from .console import ConsoleWidget
 from .subsearch_dialog import open_dialog
 from .task import Task
+from .widgets import page_header, set_variant
 
-COLOR_OK = QColor(46, 140, 87)
-COLOR_LOOSE = QColor(176, 118, 26)
-COLOR_BAD = QColor(196, 64, 64)
-COLOR_IDLE = QColor(128, 128, 128)
+COLOR_OK = theme.Q_OK
+COLOR_LOOSE = theme.Q_PENDING
+COLOR_BAD = theme.Q_BAD
+COLOR_IDLE = theme.Q_IDLE
 
 COLUMNS = ("集号", "视频文件", "内嵌字幕", "外挂字幕", "结论")
 # 第一列要留出折叠三角的位置，比纯文字宽度多给 20px
 WIDTHS = (106, None, 150, 190, 96)  # None = 拉伸
-ROW_HEIGHT = 24
-GROUP_HEIGHT = 28
+ROW_HEIGHT = 30
+GROUP_HEIGHT = 34
 
 # 表头点击后的排序说明：结论列最有用的就是「问题在前」
 HEADER_TIPS = (
@@ -68,6 +70,8 @@ class SubcheckView(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("page")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.console = console
         self.cfg = cfg
         self._report: subcheck.CheckReport | None = None
@@ -82,6 +86,7 @@ class SubcheckView(QWidget):
         self.dir_edit = QLineEdit(self)
         self.dir_edit.setPlaceholderText("视频所在目录（只扫描 .mkv）")
         self.dir_edit.setText(cfg.subcheck_dir)
+        self.dir_edit.setCursorPosition(0)
         self.dir_edit.setClearButtonEnabled(True)
 
         dir_browse = QPushButton("浏览…", self)
@@ -109,7 +114,9 @@ class SubcheckView(QWidget):
 
         self.scan_btn = QPushButton("开始检查", self)
         self.scan_btn.setDefault(True)
+        self.scan_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.scan_btn.clicked.connect(self.scan_all)
+        set_variant(self.scan_btn, "primary")
 
         # 两个筛选按钮是互斥的：按下去只留那一半，再按一下取消（看全部）。
         # 扫描结果已经在手上了，这里只是换个看法，不会重扫。
@@ -134,10 +141,10 @@ class SubcheckView(QWidget):
         for button in (self.filter_missing_btn, self.filter_has_btn):
             # 按下态用主题的高亮色（和左侧工具条的选中项一致），浅色 / 深色下都看得清
             button.setStyleSheet(
-                "QPushButton { padding: 2px 10px; }"
+                "QPushButton { padding: 0 14px; }"
                 "QPushButton:checked {"
-                " background: palette(highlight);"
-                " color: palette(highlighted-text); }"
+                " background: rgba(70,211,182,0.16);"
+                " border: 1px solid #2E8E7F; color: #66E1C9; font-weight: 600; }"
             )
 
         # 折叠/展开全部：作品多的时候，收起后一屏能横向对比每部番缺多少集
@@ -219,6 +226,7 @@ class SubcheckView(QWidget):
         self.tree.setWordWrap(False)
         self.tree.setTextElideMode(Qt.ElideRight)
         self.tree.setSortingEnabled(False)  # 排序自己做，见 _on_header_clicked
+        self.tree.setUniformRowHeights(True)
         self.tree.itemDoubleClicked.connect(self._open_item)
         self.tree.itemSelectionChanged.connect(self._update_open_selected)
         self.tree.itemExpanded.connect(self._sync_collapse_btn)
@@ -234,6 +242,7 @@ class SubcheckView(QWidget):
         header.setHighlightSections(False)
         header.setSectionsClickable(True)
         header.setSortIndicatorShown(False)  # 用文字箭头，见 _sync_sort_indicator
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.sectionClicked.connect(self._on_header_clicked)
         for index, tip in enumerate(HEADER_TIPS):
             self.tree.headerItem().setToolTip(index, tip)
@@ -244,8 +253,14 @@ class SubcheckView(QWidget):
         self.summary.setWordWrap(True)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(8)
+        layout.addWidget(
+            page_header(
+                "MKV剧集字幕检查",
+                "扫描目录，整理每个视频有没有字幕（内嵌 / 外挂），缺的可在线搜来补齐。",
+            )
+        )
         layout.addLayout(grid)
         layout.addLayout(bar)
         layout.addLayout(view_bar)

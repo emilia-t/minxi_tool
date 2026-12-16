@@ -21,5 +21,8 @@ minxi = "minxi.__main__:main"
 [tool.setuptools.packages.find]
 include = ["minxi*"]
 
+[tool.setuptools.package-data]
+"minxi.gui" = ["assets/*.svg"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

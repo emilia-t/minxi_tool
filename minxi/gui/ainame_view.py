@@ -43,14 +43,16 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import airename, config as config_mod, llm
+from . import theme
 from .console import ConsoleWidget
 from .task import Task
+from .widgets import page_header, set_variant
 
-COLOR_READY = QColor(48, 104, 180)
-COLOR_DONE = QColor(46, 140, 87)
-COLOR_IDLE = QColor(128, 128, 128)
-COLOR_PENDING = QColor(176, 118, 26)
-COLOR_BAD = QColor(196, 64, 64)
+COLOR_READY = theme.Q_AI
+COLOR_DONE = theme.Q_OK
+COLOR_IDLE = theme.Q_IDLE
+COLOR_PENDING = theme.Q_PENDING
+COLOR_BAD = theme.Q_BAD
 
 HISTORY_LIMIT = 30
 PREVIEW_ROWS = 500
@@ -284,6 +286,8 @@ class AiRenameView(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("page")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.console = console
         self.cfg = cfg
         self.message.connect(self.console.write)
@@ -407,11 +411,14 @@ class AiRenameView(QWidget):
         self.analyze_btn = QPushButton("AI 需求分析", self)
         self.analyze_btn.setToolTip("把这批文件名和需求交给在线模型，先出改名建议，不动硬盘")
         self.analyze_btn.setDefault(True)
+        self.analyze_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.analyze_btn.clicked.connect(self.analyze_now)
+        set_variant(self.analyze_btn, "primary")
 
         self.apply_btn = QPushButton("执行重命名", self)
         self.apply_btn.setToolTip("按表格里的新名字真正改名，可撤销（minxi rename undo）")
         self.apply_btn.setEnabled(False)
+        self.apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.apply_btn.clicked.connect(self.apply_now)
 
         need_row = QHBoxLayout()
@@ -447,7 +454,7 @@ class AiRenameView(QWidget):
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.verticalHeader().setDefaultSectionSize(30)
         # 列宽全部跟着窗口伸缩，永远不会横向溢出
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
@@ -457,6 +464,7 @@ class AiRenameView(QWidget):
         header.setSectionResizeMode(2, QHeaderView.Fixed)
         self.table.setColumnWidth(2, 96)
         header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         # 旧 / 新名称列：差异片段单独上色（背景 + 字色）
         self._name_delegate = _NameDiffDelegate(self.table)
         self.table.setItemDelegateForColumn(0, self._name_delegate)
@@ -483,8 +491,14 @@ class AiRenameView(QWidget):
         bottom.addWidget(self.legend, 0)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(8)
+        layout.addWidget(
+            page_header(
+                "文件批量重命名AI",
+                "勾好文件和目录，写一句需求，让在线 AI 给出新文件名；先预览，确认后再执行。",
+            )
+        )
         layout.addLayout(top)
         layout.addWidget(hint)
         layout.addWidget(self.picked)
@@ -656,7 +670,7 @@ class AiRenameView(QWidget):
                     Qt.Checked if self._ext_checked[ext] else Qt.Unchecked
                 )
                 item.setToolTip(self._type_tooltip(ext, count))
-                width = self.types.fontMetrics().horizontalAdvance(text) + 34
+                width = self.types.fontMetrics().horizontalAdvance(text) + 52
                 item.setSizeHint(QSize(width, TYPE_ITEM_HEIGHT))
                 self.types.addItem(item)
         finally:
@@ -755,7 +769,7 @@ class AiRenameView(QWidget):
     def _update_counter(self, text: str) -> None:
         count = len(text)
         self.counter.setText(f"{count}/{airename.MAX_NEED_LEN}")
-        color = "palette(mid)" if count <= airename.MAX_NEED_LEN - 4 else "#b0761a"
+        color = "palette(mid)" if count <= airename.MAX_NEED_LEN - 4 else theme.AMBER
         self.counter.setStyleSheet(f"color: {color};")
 
     def _fill_history(self) -> None:

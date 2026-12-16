@@ -42,10 +42,12 @@ from PySide6.QtWidgets import (
 
 from ..core import cleanup
 from ..core import config as config_mod
+from . import theme
 from .console import ConsoleWidget
 from .task import Task
+from .widgets import page_header, set_variant
 
-COLOR_SIZE = QColor(48, 104, 180)
+COLOR_SIZE = theme.Q_AI
 TYPE_ITEM_HEIGHT = 26
 # 类型框的基础高度（没类型或只有一排时保持原样）；最多直接露出几排，再多就滚动
 TYPE_BOX_MIN_HEIGHT = 62
@@ -81,6 +83,8 @@ class CleanupView(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("page")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.console = console
         self.cfg = cfg
 
@@ -105,6 +109,7 @@ class CleanupView(QWidget):
         self.dir_edit = QLineEdit(self)
         self.dir_edit.setPlaceholderText("要清理的目录")
         self.dir_edit.setText(cfg.cleanup_dir)
+        self.dir_edit.setCursorPosition(0)
         self.dir_edit.setClearButtonEnabled(True)
 
         browse_btn = QPushButton("浏览…", self)
@@ -125,7 +130,9 @@ class CleanupView(QWidget):
 
         self.scan_btn = QPushButton("开始扫描", self)
         self.scan_btn.setDefault(True)
+        self.scan_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.scan_btn.clicked.connect(self.scan_all)
+        set_variant(self.scan_btn, "primary")
 
         bar = QHBoxLayout()
         bar.setSpacing(8)
@@ -191,10 +198,10 @@ class CleanupView(QWidget):
                 lambda _checked=False, m=mode: self._on_type_sort_clicked(m)
             )
             button.setStyleSheet(
-                "QPushButton { padding: 2px 10px; }"
+                "QPushButton { padding: 0 14px; }"
                 "QPushButton:checked {"
-                " background: palette(highlight);"
-                " color: palette(highlighted-text); }"
+                " background: rgba(70,211,182,0.16);"
+                " border: 1px solid #2E8E7F; color: #66E1C9; font-weight: 600; }"
             )
             self._sort_buttons[mode] = button
             sort_row.addWidget(button, 0)
@@ -234,7 +241,7 @@ class CleanupView(QWidget):
         self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.ElideMiddle)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.setSortingEnabled(False)  # 排序自己做，见 _on_header_clicked
 
         header = self.table.horizontalHeader()
@@ -246,6 +253,7 @@ class CleanupView(QWidget):
                 self.table.setColumnWidth(column, width)
         header.setHighlightSections(False)
         header.setSortIndicatorShown(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.sectionClicked.connect(self._on_header_clicked)
         self.table.cellDoubleClicked.connect(lambda row, _col: self._reveal_row(row))
         self.table.itemSelectionChanged.connect(self._update_open_selected)
@@ -268,8 +276,8 @@ class CleanupView(QWidget):
         self.delete_btn = QPushButton("执行删除", self)
         self.delete_btn.setToolTip("永久删除下表里的文件，不进回收站，删除前会二次确认")
         self.delete_btn.setEnabled(False)
-        self.delete_btn.setStyleSheet("QPushButton { color: #c04040; }")
         self.delete_btn.clicked.connect(self.delete_now)
+        set_variant(self.delete_btn, "danger")
 
         footer = QHBoxLayout()
         footer.setSpacing(8)
@@ -279,8 +287,14 @@ class CleanupView(QWidget):
         footer.addWidget(self.delete_btn, 0)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 10)
+        layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(8)
+        layout.addWidget(
+            page_header(
+                "文件批量删除",
+                "按文件类型统计目录内容，勾选后删除或丢进回收站；扫描只读，默认一个都不勾。",
+            )
+        )
         layout.addLayout(grid)
         layout.addLayout(bar)
         layout.addWidget(hint)
@@ -431,7 +445,7 @@ class CleanupView(QWidget):
                     Qt.Checked if self._checked.get(stat.ext) else Qt.Unchecked
                 )
                 item.setToolTip(self._type_tooltip(stat))
-                width = self.types.fontMetrics().horizontalAdvance(text) + 34
+                width = self.types.fontMetrics().horizontalAdvance(text) + 52
                 item.setSizeHint(QSize(width, TYPE_ITEM_HEIGHT))
                 self.types.addItem(item)
         finally:

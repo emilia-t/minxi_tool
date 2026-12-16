@@ -1,4 +1,4 @@
-"""字幕预配工作台：两个目录 → 扫描 → AI 匹配 → 执行改名。
+"""字幕预配工作台（夜航 · 剪辑台布局）：两个目录 → 扫描 → AI 匹配 → 执行改名。
 
 流程固定为四步，按钮顺序就是操作顺序：
   1. 选字幕目录（只收 .ass）
@@ -8,26 +8,28 @@
 
 扫描之所以顺手把规则配对跑完，是因为规则是免费的、结果可复现；
 界面上先看到「绝大多数已经对上了」，剩下的才值得花钱问模型。
+
+页面同时把进度整理成运行步骤信号（run_changed），交给右侧「本次运行」面板显示。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -37,17 +39,29 @@ from PySide6.QtWidgets import (
 from ..cli.main import run as run_command
 from ..core import config as config_mod
 from ..core import execute, llm, pipeline
+from . import theme
 from .console import ConsoleWidget
 from .task import Task
+from .widgets import FieldBox, MetricStrip, StatusDelegate, legend_chip, set_variant
 
-COLOR_RULE = QColor(46, 140, 87)
-COLOR_AI = QColor(48, 104, 180)
-COLOR_PENDING = QColor(176, 118, 26)
-COLOR_APPLIED = QColor(96, 96, 96)
+COLOR_RULE = theme.Q_RULE
+COLOR_AI = theme.Q_AI
+COLOR_PENDING = theme.Q_PENDING
+COLOR_APPLIED = theme.Q_APPLIED
+
+COLOR_SRC = QColor("#B7C8D8")
+COLOR_TGT = QColor("#EEF5FB")
+COLOR_TGT_EMPTY = QColor("#63778A")
+COLOR_WHY = QColor("#8FA2B5")
+COLOR_PENDING_BG = QColor(242, 182, 90, 16)
+
+COL_STATUS = 86
+COL_REASON = 158
 
 
 class RenameView(QWidget):
     settings_requested = Signal()
+    run_changed = Signal(object)
 
     SUB_EXTS: tuple[str, ...] = (".ass",)
     VIDEO_EXTS: tuple[str, ...] = (".mkv",)
@@ -59,40 +73,76 @@ class RenameView(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("page")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.console = console
         self.cfg = cfg
         self._run: pipeline.MatchRun | None = None
         self._tasks: list[Task] = []
         self._busy = False
         self._applied = False
+        self._applied_count = 0
+        self._stage = ""
+        self._counts = {"rule": 0, "ai": 0, "pending": 0}
 
         # --- 两个目录 ---
         self.sub_edit = QLineEdit(self)
         self.sub_edit.setPlaceholderText("字幕所在目录（只扫描 .ass）")
         self.sub_edit.setText(cfg.match_sub_dir)
-        self.sub_edit.setClearButtonEnabled(True)
+        self.sub_edit.setCursorPosition(0)
 
-        video_edit = QLineEdit(self)
-        video_edit.setPlaceholderText("视频所在目录（只扫描 .mkv）")
-        video_edit.setText(cfg.match_video_dir)
-        video_edit.setClearButtonEnabled(True)
-        self.video_edit = video_edit
+        self.video_edit = QLineEdit(self)
+        self.video_edit.setPlaceholderText("视频所在目录（只扫描 .mkv）")
+        self.video_edit.setText(cfg.match_video_dir)
+        self.video_edit.setCursorPosition(0)
 
         sub_browse = QPushButton("浏览…", self)
         sub_browse.clicked.connect(lambda: self._browse(self.sub_edit, "选择字幕目录"))
         video_browse = QPushButton("浏览…", self)
         video_browse.clicked.connect(lambda: self._browse(self.video_edit, "选择视频目录"))
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(8)
-        grid.setVerticalSpacing(6)
-        grid.addWidget(QLabel("字幕目录", self), 0, 0)
-        grid.addWidget(self.sub_edit, 0, 1)
-        grid.addWidget(sub_browse, 0, 2)
-        grid.addWidget(QLabel("视频目录", self), 1, 0)
-        grid.addWidget(self.video_edit, 1, 1)
-        grid.addWidget(video_browse, 1, 2)
-        grid.setColumnStretch(1, 1)
+        sub_field = FieldBox(self.sub_edit, sub_browse, self)
+        video_field = FieldBox(self.video_edit, video_browse, self)
+
+        sub_col = self._field_column("字幕目录", "只收 .ass", sub_field)
+        video_col = self._field_column("视频目录", "只收 .mkv", video_field)
+
+        paths_card = QFrame(self)
+        paths_card.setObjectName("card")
+        paths_layout = QHBoxLayout(paths_card)
+        paths_layout.setContentsMargins(12, 12, 12, 12)
+        paths_layout.setSpacing(12)
+        paths_layout.addWidget(sub_col, 1)
+        paths_layout.addWidget(video_col, 1)
+
+        # --- 抬头：标题 + 指标条 ---
+        title = QLabel("字幕文件批量重命名", self)
+        title.setProperty("role", "title")
+        title.setFont(theme.ui_font(25, 600, spacing=0.3))
+        lede = QLabel(
+            "字幕目录 + 视频目录，先免费规则预配，存疑项再交给在线模型仲裁。", self
+        )
+        lede.setProperty("role", "lede")
+        lede.setFont(theme.ui_font(12))
+        lede.setContentsMargins(0, 6, 0, 0)
+
+        title_block = QVBoxLayout()
+        title_block.setContentsMargins(0, 0, 0, 0)
+        title_block.setSpacing(0)
+        title_block.addWidget(title)
+        title_block.addWidget(lede)
+        title_block.addStretch(1)
+
+        self.metrics = MetricStrip(
+            [("subs", "字幕"), ("videos", "视频"), ("paired", "已配"), ("pending", "待定")],
+            self,
+        )
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(18)
+        head.addLayout(title_block, 1)
+        head.addWidget(self.metrics, 0, Qt.AlignmentFlag.AlignTop)
 
         # --- 动作条 ---
         self.recursive = QCheckBox("含子目录", self)
@@ -106,64 +156,190 @@ class RenameView(QWidget):
         self.ai_btn.setToolTip("把规则没配上的待定项交给在线大模型判断")
         self.ai_btn.clicked.connect(self.ai_match)
 
-        self.apply_btn = QPushButton("执行改名", self)
+        self.apply_btn = QPushButton("执行改名  →", self)
         self.apply_btn.setEnabled(False)
         self.apply_btn.clicked.connect(self.apply_now)
+        set_variant(self.apply_btn, "primary")
 
         self.undo_btn = QPushButton("撤销上次", self)
         self.undo_btn.clicked.connect(self.undo_last)
+        set_variant(self.undo_btn, "ghost")
+
+        for button in (self.scan_btn, self.ai_btn, self.apply_btn, self.undo_btn):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
 
         bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
         bar.addWidget(self.recursive)
         bar.addSpacing(6)
         bar.addWidget(self.scan_btn)
         bar.addWidget(self.ai_btn)
         bar.addStretch(1)
-        bar.addWidget(self.apply_btn)
         bar.addWidget(self.undo_btn)
+        bar.addWidget(self.apply_btn)
 
         hint = QLabel(
             "字幕目录只收 .ass，视频目录只收 .mkv。扫描会先做免费规则预配；"
             "余下的待定项再交给在线 AI 判断。",
             self,
         )
-        hint.setStyleSheet("color: palette(mid);")
+        hint.setProperty("role", "hint")
+        hint.setFont(theme.ui_font(12))
         hint.setWordWrap(True)
+        hint.setContentsMargins(2, 9, 2, 10)
 
-        # --- 预览表 ---
+        # --- 预览表面板 ---
         self.table = QTableWidget(0, 4, self)
         self.table.setObjectName("plan")
         self.table.setHorizontalHeaderLabels(["来源", "字幕文件", "目标文件名", "依据"])
-        self.table.setFrameShape(QFrame.NoFrame)
+        self.table.setFrameShape(QFrame.Shape.NoFrame)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.verticalHeader().setDefaultSectionSize(42)
+        self.table.verticalHeader().setMinimumSectionSize(38)
+        self.table.setItemDelegateForColumn(0, StatusDelegate(self.table))
 
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.Fixed)
-        self.table.setColumnWidth(0, 64)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.Interactive)
-        self.table.setColumnWidth(3, 170)
+        header.setFixedHeight(31)
         header.setHighlightSections(False)
+        header.setSectionsClickable(False)
+        header.setDefaultAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        for column in range(4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(0, COL_STATUS)
+        self.table.setColumnWidth(3, COL_REASON)
 
-        self.summary = QLabel("尚未扫描", self)
-        self.summary.setStyleSheet("color: palette(mid);")
-        self.summary.setWordWrap(True)
+        panel_bar = QWidget(self)
+        panel_bar.setObjectName("panelBar")
+        panel_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        panel_bar.setFixedHeight(34)
+        panel_title = QLabel("配对预览", panel_bar)
+        panel_title.setStyleSheet(
+            "color: #B4C4D3; font-size: 11.8px; font-weight: 600;"
+        )
+        self.count_label = QLabel("0 条", panel_bar)
+        self.count_label.setStyleSheet(
+            "color: #71859A; font-family: 'Cascadia Mono', Consolas; font-size: 10.5px;"
+        )
+        self.legend_rule = legend_chip(theme.TEAL, "规则 0")
+        self.legend_ai = legend_chip(theme.BLUE, "AI 0")
+        self.legend_wait = legend_chip(theme.AMBER, "待定 0")
+        bar_layout = QHBoxLayout(panel_bar)
+        bar_layout.setContentsMargins(12, 0, 12, 0)
+        bar_layout.setSpacing(8)
+        bar_layout.addWidget(panel_title)
+        bar_layout.addWidget(self.count_label)
+        bar_layout.addStretch(1)
+        bar_layout.addWidget(self.legend_rule)
+        bar_layout.addSpacing(5)
+        bar_layout.addWidget(self.legend_ai)
+        bar_layout.addSpacing(5)
+        bar_layout.addWidget(self.legend_wait)
+
+        footer = QWidget(self)
+        footer.setObjectName("tableFoot")
+        footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        footer.setFixedHeight(32)
+        self.summary = QLabel("尚未扫描", footer)
+        self.summary.setStyleSheet("color: #90A3B6; font-size: 11.5px;")
+        self.summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.summary.setWordWrap(False)
+        foot_note = QLabel("待定项不会被执行改名", footer)
+        foot_note.setStyleSheet("color: #8A9EB2; font-size: 11.2px;")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(12, 0, 12, 0)
+        footer_layout.setSpacing(10)
+        footer_layout.addWidget(self.summary, 1)
+        footer_layout.addWidget(foot_note, 0)
+
+        panel = QFrame(self)
+        panel.setObjectName("tablePanel")
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(1, 1, 1, 1)
+        panel_layout.setSpacing(0)
+        panel_layout.addWidget(panel_bar)
+        panel_layout.addWidget(self.table, 1)
+        panel_layout.addWidget(footer)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 10)
-        layout.setSpacing(8)
-        layout.addLayout(grid)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(0)
+        layout.addLayout(head)
+        layout.addSpacing(14)
+        layout.addWidget(paths_card)
+        layout.addSpacing(12)
         layout.addLayout(bar)
         layout.addWidget(hint)
-        layout.addWidget(self.table, 1)
-        layout.addWidget(self.summary)
+        layout.addWidget(panel, 1)
+
+        self._emit_run()
+
+    def _field_column(self, caption: str, badge: str, field: FieldBox) -> QWidget:
+        column = QWidget(self)
+        column_layout = QVBoxLayout(column)
+        column_layout.setContentsMargins(0, 0, 0, 0)
+        column_layout.setSpacing(6)
+
+        label = QLabel(caption, column)
+        label.setStyleSheet("color: #BECDDC; font-size: 11.5px; font-weight: 500;")
+        ext = QLabel(badge, column)
+        ext.setStyleSheet(
+            "color: #8DBBFF; background: rgba(127,176,255,0.09);"
+            " border: 1px solid rgba(127,176,255,0.18); border-radius: 4px;"
+            " padding: 1px 6px; font-family: 'Cascadia Mono', Consolas; font-size: 9.5px;"
+        )
+        caption_row = QHBoxLayout()
+        caption_row.setContentsMargins(0, 0, 0, 0)
+        caption_row.setSpacing(6)
+        caption_row.addWidget(label)
+        caption_row.addStretch(1)
+        caption_row.addWidget(ext)
+
+        column_layout.addLayout(caption_row)
+        column_layout.addWidget(field)
+        return column
+
+    # ------------------------------------------------------------------ 布局
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._relayout_table)
+
+    def _relayout_table(self) -> None:
+        width = self.table.width()
+        if width <= 0:
+            return
+        avail = max(240, width - COL_STATUS - COL_REASON)
+        col_src = max(110, int(avail * 0.42))
+        col_tgt = max(130, avail - col_src)
+        self.table.setColumnWidth(0, COL_STATUS)
+        self.table.setColumnWidth(1, col_src)
+        self.table.setColumnWidth(2, col_tgt)
+        self.table.setColumnWidth(3, COL_REASON)
+        self._fit_rows()
+
+    def _fit_rows(self) -> None:
+        rows = self.table.rowCount()
+        header = self.table.verticalHeader()
+        if rows <= 0 or rows > 14:
+            header.setDefaultSectionSize(42)
+            return
+        avail = self.table.viewport().height()
+        if avail <= 0:
+            return
+        height = max(40, min(56, avail // rows))
+        if header.defaultSectionSize() != height:
+            header.setDefaultSectionSize(height)
 
     # ------------------------------------------------------------------ 目录
 
@@ -235,11 +411,14 @@ class RenameView(QWidget):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
+        if not busy:
+            self._stage = ""
         self.scan_btn.setEnabled(not busy)
         self.ai_btn.setEnabled(not busy)
         self.recursive.setEnabled(not busy)
         self.undo_btn.setEnabled(not busy)
         self.apply_btn.setEnabled(not busy and self._can_apply())
+        self._emit_run()
 
     def _can_apply(self) -> bool:
         run = self._run
@@ -265,9 +444,13 @@ class RenameView(QWidget):
         self.console.echo(self._scan_argv(sub, "ass"))
         self.console.echo(self._scan_argv(video, "mkv"))
         self._applied = False
+        self._applied_count = 0
         self._run = None
+        self._stage = "scan"
         self._set_busy(True)
         self.summary.setText("正在扫描两个目录…")
+        self._update_metrics()
+        self._update_legend()
 
         def work() -> pipeline.MatchRun:
             run = pipeline.scan_inputs(
@@ -284,16 +467,20 @@ class RenameView(QWidget):
         self._start_task(work, self._on_scanned)
 
     def _on_scanned(self, run: pipeline.MatchRun) -> None:
-        self._set_busy(False)
         self._run = run
+        self._set_busy(False)
 
         if run.sub_missing:
             self.console.write(f"字幕目录不存在：{run.sub_root}", "error")
             self.summary.setText("字幕目录不存在")
+            self._update_metrics()
+            self._emit_run()
             return
         if run.video_missing:
             self.console.write(f"视频目录不存在：{run.video_root}", "error")
             self.summary.setText("视频目录不存在")
+            self._update_metrics()
+            self._emit_run()
             return
 
         self._fill_table()
@@ -349,14 +536,15 @@ class RenameView(QWidget):
                 "需要先配置在线 AI 服务",
                 "「AI 匹配」要调用在线大模型判断字幕与视频的对应关系，"
                 "现在还没有配置接口地址或 API Key。\n\n要现在去「设置」里填写吗？",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.Yes,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
             )
-            if answer == QMessageBox.Yes:
+            if answer == QMessageBox.StandardButton.Yes:
                 self.settings_requested.emit()
             return
 
         self.console.echo(self._match_argv(ai=True))
+        self._stage = "ai"
         self._set_busy(True)
         self.summary.setText(f"正在请求 {cfg.model} 判断 {run.pending} 条待定项…")
 
@@ -366,8 +554,8 @@ class RenameView(QWidget):
         self._start_task(work, self._on_paired)
 
     def _on_paired(self, run: pipeline.MatchRun) -> None:
-        self._set_busy(False)
         self._run = run
+        self._set_busy(False)
         self._fill_table()
         self._refresh_summary()
 
@@ -432,6 +620,7 @@ class RenameView(QWidget):
             return
 
         self._applied = True
+        self._applied_count = result.done
         tail = "原字幕已保留" if mode == execute.MODE_COPY else "原字幕已从字幕目录移走"
         self.console.write(
             f"完成 {result.done} 个文件（{label}，{tail}），"
@@ -451,7 +640,7 @@ class RenameView(QWidget):
         run = self._run
         box = QMessageBox(self)
         box.setWindowTitle("确认改名")
-        box.setIcon(QMessageBox.Question)
+        box.setIcon(QMessageBox.Icon.Question)
         box.setText(f"将把 {count} 个字幕文件改成与视频同名。")
         detail = (
             f"字幕目录：{run.sub_root}\n"
@@ -462,9 +651,9 @@ class RenameView(QWidget):
             detail += f"\n（另有 {run.pending} 条待定项，这次不会被改动）"
         box.setInformativeText(detail)
 
-        move_btn = box.addButton("删除原字幕（移动）", QMessageBox.DestructiveRole)
-        copy_btn = box.addButton("保留原字幕（复制）", QMessageBox.AcceptRole)
-        cancel_btn = box.addButton("取消", QMessageBox.RejectRole)
+        move_btn = box.addButton("删除原字幕（移动）", QMessageBox.ButtonRole.DestructiveRole)
+        copy_btn = box.addButton("保留原字幕（复制）", QMessageBox.ButtonRole.AcceptRole)
+        cancel_btn = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
         move_btn.setToolTip("字幕移到视频目录，字幕目录将不再保留这些文件")
         copy_btn.setToolTip("字幕复制到视频目录，字幕目录仍保留一份")
         box.setDefaultButton(cancel_btn)
@@ -488,8 +677,12 @@ class RenameView(QWidget):
         if code == 0:
             self._run = None
             self._applied = False
+            self._applied_count = 0
             self.table.setRowCount(0)
             self.summary.setText("已撤销上一次改名，请重新扫描确认现状")
+            self._update_metrics()
+            self._update_legend()
+            self._emit_run()
         self._set_busy(False)
 
     # ------------------------------------------------------------------ 呈现
@@ -497,10 +690,19 @@ class RenameView(QWidget):
     def _fill_table(self) -> None:
         run = self._run
         self.table.setRowCount(0)
+        counts = {"rule": 0, "ai": 0, "pending": 0}
         if run is None:
+            self._counts = counts
+            self._update_metrics()
+            self._update_legend()
+            self._emit_run()
             return
 
         for pair in run.result.pairs:
+            if pair.by_llm:
+                counts["ai"] += 1
+            else:
+                counts["rule"] += 1
             if self._applied:
                 status, color = "已改名", COLOR_APPLIED
             elif pair.by_llm:
@@ -510,7 +712,14 @@ class RenameView(QWidget):
             self._add_row(status, color, pair.sub.path, pair.target, pair.reason)
 
         for path, reason in run.result.unmatched:
-            self._add_row("待定", COLOR_PENDING, path, None, reason)
+            counts["pending"] += 1
+            self._add_row("待定", COLOR_PENDING, path, None, reason, pending=True)
+
+        self._counts = counts
+        self._relayout_table()
+        self._update_metrics()
+        self._update_legend()
+        self._emit_run()
 
     def _add_row(
         self,
@@ -519,28 +728,225 @@ class RenameView(QWidget):
         sub: Path,
         target: Path | None,
         reason: str,
+        *,
+        pending: bool = False,
     ) -> None:
         row = self.table.rowCount()
         self.table.insertRow(row)
+
+        mono = theme.ui_font(12, mono=True)
+        sans = theme.ui_font(12)
 
         status_item = QTableWidgetItem(status)
         status_item.setForeground(color)
         status_item.setToolTip(reason)
 
         sub_item = QTableWidgetItem(sub.name)
+        sub_item.setFont(mono)
+        sub_item.setForeground(COLOR_SRC)
         sub_item.setToolTip(str(sub))
 
         target_item = QTableWidgetItem(target.name if target else "—")
+        target_item.setFont(mono)
         if target:
+            target_item.setForeground(COLOR_TGT)
             target_item.setToolTip(str(target))
         else:
-            target_item.setForeground(self.palette().color(QPalette.Mid))
+            target_item.setForeground(COLOR_TGT_EMPTY)
 
         reason_item = QTableWidgetItem(reason)
+        reason_item.setFont(sans)
+        reason_item.setForeground(COLOR_WHY)
         reason_item.setToolTip(reason)
 
-        for column, item in enumerate((status_item, sub_item, target_item, reason_item)):
+        items = (status_item, sub_item, target_item, reason_item)
+        if pending:
+            for item in items:
+                item.setBackground(COLOR_PENDING_BG)
+        for column, item in enumerate(items):
             self.table.setItem(row, column, item)
+
+    def _update_metrics(self) -> None:
+        run = self._run
+        if run is None:
+            for key in ("subs", "videos", "paired", "pending"):
+                self.metrics.set_value(key, "—", "dim")
+            return
+        self.metrics.set_value("subs", f"{len(run.subs):02d}")
+        self.metrics.set_value("videos", f"{len(run.videos):02d}")
+        self.metrics.set_value(
+            "paired", f"{run.paired:02d}", "ok" if run.paired else "dim"
+        )
+        self.metrics.set_value(
+            "pending",
+            f"{run.pending:02d}",
+            "wait" if run.pending else "dim",
+        )
+
+    def _update_legend(self) -> None:
+        counts = self._counts if self._run is not None else {"rule": 0, "ai": 0, "pending": 0}
+        total = counts["rule"] + counts["ai"] + counts["pending"]
+        self.count_label.setText(f"{total} 条")
+        self.legend_rule.setText(
+            f"<span style='color:{theme.TEAL}; font-size:11px'>●</span>&nbsp;规则 {counts['rule']}"
+        )
+        self.legend_ai.setText(
+            f"<span style='color:{theme.BLUE}; font-size:11px'>●</span>&nbsp;AI {counts['ai']}"
+        )
+        self.legend_wait.setText(
+            f"<span style='color:{theme.AMBER}; font-size:11px'>●</span>&nbsp;待定 {counts['pending']}"
+        )
+
+    # ------------------------------------------------------------------ 运行步骤
+
+    def run_state(self) -> dict:
+        run = self._run
+        if run is None:
+            note = "正在扫描…" if (self._busy and self._stage == "scan") else "等待扫描"
+        elif self._applied:
+            note = "已执行，可撤销"
+        else:
+            note = "只读预演，尚未落盘"
+        return {"steps": self._run_steps(), "note": note}
+
+    def _emit_run(self) -> None:
+        self.run_changed.emit(self.run_state())
+
+    def _run_steps(self) -> list[dict]:
+        run = self._run
+        stage = self._stage if self._busy else ""
+        if run is None:
+            if stage == "scan":
+                first = {
+                    "title": "扫描目录",
+                    "detail": "正在扫描两个目录…",
+                    "tone": "running",
+                    "tag": "进行中",
+                }
+            else:
+                first = {
+                    "title": "扫描目录",
+                    "detail": "选好两侧目录后扫描",
+                    "tone": "idle",
+                    "tag": "未开始",
+                }
+            return [
+                first,
+                {"title": "规则预配", "detail": "命中 — 条", "tone": "idle", "tag": "未开始"},
+                {"title": "AI 匹配", "detail": "补配 — 条", "tone": "idle", "tag": "未开始"},
+                {"title": "待定项", "detail": "—", "tone": "idle", "tag": "未开始"},
+                {"title": "执行改名", "detail": "—", "tone": "idle", "tag": "未开始"},
+            ]
+
+        rules = sum(1 for p in run.result.pairs if not p.by_llm)
+        ai = sum(1 for p in run.result.pairs if p.by_llm)
+        paired = run.paired
+        pending = run.pending
+
+        step1 = {
+            "title": "扫描目录",
+            "detail": f"字幕 {len(run.subs)} · 视频 {len(run.videos)}",
+            "tone": "done",
+            "tag": "完成",
+        }
+
+        if rules > 0:
+            step2 = {
+                "title": "规则预配",
+                "detail": f"命中 {rules} 条",
+                "tone": "done",
+                "tag": "完成",
+            }
+        elif ai > 0 or run.llm_status in {"在线", "缓存"}:
+            step2 = {
+                "title": "规则预配",
+                "detail": "未命中，已交 AI 判断",
+                "tone": "attention",
+                "tag": "跳过",
+            }
+        else:
+            step2 = {
+                "title": "规则预配",
+                "detail": "未命中",
+                "tone": "attention",
+                "tag": "待处理",
+            }
+
+        if stage == "ai":
+            step3 = {
+                "title": "AI 匹配",
+                "detail": "正在请求模型…",
+                "tone": "running",
+                "tag": "进行中",
+            }
+        elif ai > 0:
+            step3 = {
+                "title": "AI 匹配",
+                "detail": f"补配 {ai} 条",
+                "tone": "done",
+                "tag": "完成",
+            }
+        elif pending == 0:
+            step3 = {
+                "title": "AI 匹配",
+                "detail": "无需调用",
+                "tone": "done",
+                "tag": "完成",
+            }
+        elif run.llm_status == "失败":
+            step3 = {
+                "title": "AI 匹配",
+                "detail": "调用失败，结果已保留",
+                "tone": "attention",
+                "tag": "失败",
+            }
+        else:
+            step3 = {
+                "title": "AI 匹配",
+                "detail": "待定项可交模型",
+                "tone": "idle",
+                "tag": "未开始",
+            }
+
+        if pending == 0:
+            step4 = {
+                "title": "待定项",
+                "detail": "无待定项",
+                "tone": "done",
+                "tag": "正常",
+            }
+        else:
+            step4 = {
+                "title": "待定项",
+                "detail": f"{pending} 条需人工核对",
+                "tone": "attention",
+                "tag": "待处理",
+            }
+
+        if self._applied:
+            done = self._applied_count or paired
+            step5 = {
+                "title": "执行改名",
+                "detail": f"已改名 {done} 条，可撤销",
+                "tone": "done",
+                "tag": "完成",
+            }
+        elif paired > 0:
+            step5 = {
+                "title": "执行改名",
+                "detail": f"{paired} 条可执行",
+                "tone": "idle",
+                "tag": "未开始",
+            }
+        else:
+            step5 = {
+                "title": "执行改名",
+                "detail": "—",
+                "tone": "idle",
+                "tag": "未开始",
+            }
+
+        return [step1, step2, step3, step4, step5]
 
     def _subdir_hint(self, root: Path, ext: str) -> str:
         """子目录里有目标文件却没扫到时，给一句能直接照做的提示。"""
