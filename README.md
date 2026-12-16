@@ -32,7 +32,7 @@ minxi.bat rename scan . --json         :: 输出 JSON
 
 界面上固定四步：
 
-1. 选**字幕目录**（只扫 `.ass`）
+1. 选**字幕目录**（收 `.ass` `.ssa` `.srt` `.vtt` `.sub` `.idx` `.sup` `.smi` `.ttml`，目标名沿用原扩展名）
 2. 选**视频目录**（只扫 `.mkv`）
 3. 点**扫描全部**——两侧各扫一遍，并顺手把免费规则能配的先配上
 4. 点 **AI 匹配**——只把剩下的待定项发给在线模型（需先在「设置」里填好接口与 Key）
@@ -52,8 +52,11 @@ minxi.bat rename scan . --json         :: 输出 JSON
 命令行是同一套逻辑，参数更全：
 
 ```bat
-:: 先预演，看清楚每一条配到哪
-minxi.bat rename match "D:\subs" --video-dir "D:\video" -r --ext ass --video-ext mkv
+:: 先预演，看清楚每一条配到哪（--ext 不给默认收多种字幕格式）
+minxi.bat rename match "D:\subs" --video-dir "D:\video" -r --video-ext mkv
+
+:: 只要某几种格式就显式列出来
+minxi.bat rename match "D:\subs" --video-dir "D:\video" -r --ext ass,srt,vtt --video-ext mkv
 
 :: 存疑的交给大模型仲裁（需要 API Key）
 minxi.bat rename match "D:\subs" --video-dir "D:\video" -r --llm
@@ -88,8 +91,8 @@ minxi.bat rename journal
 | 中文数字集号 | `第一集` `第十二集` `第二十一集` |
 | 方括号集号 | `[05]` |
 | 季集写法 | `S01E05` `EP05` |
-| 语言 | `.tc.ass` `.sc.ass`，或 `[BIG5]` `[GB]` `[CHS]` `[JPN]` |
-| 一集多语言 | 同一个视频同时收 `.sc` 和 `.tc` 两份，目标名分别为 `…第05話(…).sc.ass` / `.tc.ass` |
+| 语言 | `.tc.ass` `.sc.ass` `.sc.srt`，或 `[BIG5]` `[GB]` `[CHS]` `[JPN]` |
+| 一集多语言 / 多格式 | 同一个视频同时收 `.sc` 和 `.tc` 两份，目标名分别为 `…第05話(…).sc.ass` / `.tc.ass`；`.ass` 与 `.srt` 同集并存时各保留自己的后缀，互不冲突 |
 | 目录名被并进文件名 | `[组][番名][01-12TV全集+SP][…]/[组][Sword Art Online][05][…].ass` —— 自动只认后半段，`[01-12TV全集+SP]` 不会被当成类型或集号 |
 | 发行范围标记 | `[01-12TV全集+SP]` `[全集]` `[Vol.1]` 不参与类型判定，否则整批正片会被误判成 SP |
 | 发行范围组合（无括号） | `TV+SP+MOVIE` 写在括号外也一样不参与判定 |

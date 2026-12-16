@@ -68,7 +68,10 @@ def build_parser() -> argparse.ArgumentParser:
     match.add_argument("subs", nargs="?", default=".", help="字幕所在目录")
     match.add_argument("--video-dir", dest="video_dir", required=True, help="视频所在目录")
     match.add_argument("-r", "--recursive", action="store_true", help="递归扫描子目录")
-    match.add_argument("--ext", default=None, help="字幕扩展名")
+    match.add_argument(
+        "--ext", default=None,
+        help="字幕扩展名，逗号分隔；默认 " + ",".join(e.lstrip(".") for e in pipeline.DEFAULT_SUB_EXTS),
+    )
     match.add_argument("--video-ext", dest="video_ext", default=None, help="视频扩展名")
     match.add_argument(
         "--policy", choices=("auto", "strict", "number"), default="auto",
@@ -407,7 +410,10 @@ def _clip(text: str, width: int = 44) -> str:
 
 def _cmd_rename_match(args: argparse.Namespace, out: OutFn) -> int:
     cfg = config_mod.Config.load()
-    sub_exts = fs.normalize_exts(args.ext)
+    # 不给 --ext 时用流水线的多格式默认值（ass / ssa / srt / vtt / ...），
+    # 不要退回 fs.DEFAULT_EXTS——那会让 CLI 与界面扫到的字幕格式不一致。
+    raw_exts = args.ext if args.ext is not None else pipeline.DEFAULT_SUB_EXTS
+    sub_exts = fs.normalize_exts(raw_exts)
     video_exts = fs.normalize_exts(args.video_ext or cfg.video_exts)
 
     run = pipeline.scan_inputs(
@@ -426,13 +432,13 @@ def _cmd_rename_match(args: argparse.Namespace, out: OutFn) -> int:
         return EXIT_FAILED
     if not run.subs:
         out(f"字幕目录里没有 {', '.join(sub_exts)} 文件", "error")
-        evidence = pipeline.subdir_evidence(run.sub_root, sub_exts[0])
+        evidence = pipeline.subdir_evidence(run.sub_root, sub_exts)
         if evidence:
             out(f"{evidence}，加 -r 递归扫描", "warn")
         return EXIT_FAILED
     if not run.videos:
         out(f"视频目录里没有 {', '.join(video_exts)} 文件", "error")
-        evidence = pipeline.subdir_evidence(run.video_root, video_exts[0])
+        evidence = pipeline.subdir_evidence(run.video_root, video_exts)
         if evidence:
             out(f"{evidence}，加 -r 递归扫描", "warn")
         return EXIT_FAILED
@@ -825,7 +831,7 @@ def _cmd_subcheck_scan(args: argparse.Namespace, out: OutFn) -> int:
 
     if not report.total:
         out(f"目录里没有 {', '.join(video_exts)} 文件", "error")
-        evidence = pipeline.subdir_evidence(report.root, video_exts[0])
+        evidence = pipeline.subdir_evidence(report.root, video_exts)
         if evidence:
             out(f"{evidence}，加 -r 递归扫描", "warn")
         return EXIT_FAILED

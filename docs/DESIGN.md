@@ -370,7 +370,7 @@ setx MINXI_LLM_API_KEY "sk-..."
 
 | 步骤 | 行为 | 等价命令 |
 | --- | --- | --- |
-| 选字幕目录 | 只扫 `.ass`，不含排除词（避免误伤正片） | `rename scan <dir> -r --ext ass` |
+| 选字幕目录 | 收 `.ass / .ssa / .srt / .vtt / .sub / .idx / .sup / .smi / .ttml`，不含排除词（避免误伤正片）；目标名沿用原扩展名 | `rename scan <dir> -r --ext ass,ssa,srt,vtt,...` |
 | 选视频目录 | 只扫 `.mkv`，始终递归（BDRip 常按季/卷分子目录） | `rename scan <dir> -r --ext mkv` |
 | 扫描全部 | 两侧各扫一遍，**顺手把免费规则能配的先配上** | 两条 scan |
 | AI 匹配 | 只把待定项发给模型；模型不可用则给出入口 | `rename match ... --llm` |

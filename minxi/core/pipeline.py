@@ -9,12 +9,17 @@ CLI 与 GUI 共用这一段。两边只是呈现方式不同，判定结果必�
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import fs, llm, match, media
 
-DEFAULT_SUB_EXTS: tuple[str, ...] = (".ass",)
+# 字幕侧默认收常见外挂字幕格式（与「剧集字幕检查」的外挂字幕集合一致）。
+# 配对只看文件名，目标名沿用每份字幕自己的扩展名，所以 ASS / SRT / VTT 各归各的格式。
+DEFAULT_SUB_EXTS: tuple[str, ...] = (
+    ".ass", ".ssa", ".srt", ".vtt", ".sub", ".idx", ".sup", ".smi", ".ttml",
+)
 DEFAULT_VIDEO_EXTS: tuple[str, ...] = (".mkv",)
 
 
@@ -95,16 +100,26 @@ def scan_inputs(
     return run
 
 
-def subdir_evidence(root: Path, ext: str) -> str:
+def subdir_evidence(root: Path, exts: str | Iterable[str]) -> str:
     """子目录里有目标文件时返回证据句，供 CLI 与界面各自补上建议。
 
     典型场景：用户没勾递归，但 BDRip 的视频都在「第一季/」「Vol.1/」里，
-    界面直接回一句「0 个」会让人以为目录选错了。
+    界面直接回一句「0 个」会让人以为目录选错了。``exts`` 可以是单个扩展名
+    或一组扩展名（字幕侧可能同时收 ass / srt / vtt 等多种格式）。
     """
+    if isinstance(exts, str):
+        wanted: tuple[str, ...] = (exts,)
+    else:
+        wanted = tuple(ext for ext in exts if ext)
+    if not wanted:
+        return ""
     try:
         for entry in root.iterdir():
-            if entry.is_dir() and next(entry.rglob(f"*{ext}"), None) is not None:
-                return f"「{entry.name}」等子目录里有 {ext} 文件"
+            if not entry.is_dir():
+                continue
+            if any(next(entry.rglob(f"*{ext}"), None) is not None for ext in wanted):
+                label = " / ".join(wanted)
+                return f"「{entry.name}」等子目录里有 {label} 文件"
     except OSError:
         return ""
     return ""
@@ -163,15 +178,16 @@ def pair(
 
     recovered: list[Path] = []
     dropped: dict[Path, str] = {}
-    # 一个视频可以收简、繁、日多份字幕；同一视频+同一语言出现两次才是冲突。
-    taken: dict[tuple[str, str], Path] = {}
+    # 一个视频可以收简、繁、日多份字幕，不同格式（.ass / .srt）也各有各的名字；
+    # 同一视频 + 同一语言 + 同一扩展名出现两次才是冲突。
+    taken: dict[tuple[str, str, str], Path] = {}
     for sub_idx, video_idx in sorted(mapping.items()):
         sub_path = pending[sub_idx]
         video_path = remaining[video_idx]
         sub_info = media.parse(sub_path)
         video_info = media.parse(video_path)
 
-        slot = (str(video_path).lower(), sub_info.lang or "")
+        slot = (str(video_path).lower(), sub_info.lang or "", sub_path.suffix.lower())
         if slot in taken:
             dropped[sub_path] = f"与 {taken[slot].name} 语言相同，同一视频只保留一份"
             continue

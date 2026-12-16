@@ -140,13 +140,15 @@ def match(
             result.unmatched.append((info.path, "候选视频为空"))
             continue
 
-        key = str(chosen.path).lower()
+        # 不同字幕格式（.ass / .srt / .vtt）目标名各有各的后缀，互不占用槽位；
+        # 只有同视频、同格式的多份字幕才按「语言是否标注」判冲突。
+        key = (str(chosen.path).lower(), info.path.suffix.lower())
         if key in used_videos and policy != "number":
             if info.lang and info.lang != "sub":
                 pass  # 同一集的多语言字幕，允许共用同一视频
             else:
                 result.conflicts.append(
-                    f"两个字幕都指向同一视频且语言相同：{info.path.name} / {chosen.path.name}"
+                    f"两个字幕都指向同一视频且语言、格式相同：{info.path.name} / {chosen.path.name}"
                 )
 
         target = target_name(chosen.path, info.path, info.lang, used_names)

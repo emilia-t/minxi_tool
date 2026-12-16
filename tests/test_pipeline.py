@@ -38,15 +38,21 @@ class PipelineCase(unittest.TestCase):
 
 
 class TestScan(PipelineCase):
-    def test_only_ass_and_mkv_are_taken(self) -> None:
+    def test_several_subtitle_formats_are_taken_and_others_ignored(self) -> None:
         (self.subs / "readme.txt").write_text("x", encoding="utf-8")
+        (self.subs / "cover.jpg").write_text("x", encoding="utf-8")
         (self.subs / "extra.srt").write_text("x", encoding="utf-8")
+        (self.subs / "extra.ssa").write_text("x", encoding="utf-8")
+        (self.subs / "extra.vtt").write_text("x", encoding="utf-8")
+        (self.subs / "extra.sub").write_text("x", encoding="utf-8")
+        (self.subs / "extra.smi").write_text("x", encoding="utf-8")
         (self.videos / "cover.jpg").write_text("x", encoding="utf-8")
 
         run = self.scan()
-        self.assertEqual(len(run.subs), 4)
+        self.assertEqual(len(run.subs), 9)
         self.assertEqual(len(run.videos), 4)
-        self.assertTrue(all(p.suffix == ".ass" for p in run.subs))
+        suffixes = {p.suffix for p in run.subs}
+        self.assertTrue({".ass", ".srt", ".ssa", ".vtt", ".sub", ".smi"} <= suffixes)
         self.assertTrue(all(p.suffix == ".mkv" for p in run.videos))
 
     def test_missing_dir_reported_not_raised(self) -> None:
@@ -75,6 +81,15 @@ class TestScan(PipelineCase):
         self.assertEqual(len(deep.subs), 5)
         self.assertEqual(len(deep.videos), 5)
 
+    def test_subdir_evidence_accepts_multiple_extensions(self) -> None:
+        nested = self.subs / "第二季"
+        nested.mkdir()
+        (nested / "nested.srt").write_text("x", encoding="utf-8")
+        evidence = pipeline.subdir_evidence(self.subs, pipeline.DEFAULT_SUB_EXTS)
+        self.assertIn("第二季", evidence)
+        self.assertIn(".srt", evidence)
+        self.assertEqual(pipeline.subdir_evidence(self.subs, ".ass"), "")
+
 
 class TestPairRules(PipelineCase):
     def test_rules_pair_all_and_are_idempotent(self) -> None:
@@ -95,6 +110,29 @@ class TestPairRules(PipelineCase):
             run = pipeline.pair(self.scan(), llm_cfg=cfg)
         called.assert_not_called()
         self.assertEqual(run.llm_status, "无需调用")
+
+    def test_non_ass_formats_pair_and_keep_their_own_extension(self) -> None:
+        for episode in (1, 2):
+            (self.subs / SUB.format(episode)).unlink()
+        (self.subs / SUB.format(1).replace(".tc.ass", ".tc.srt")).write_text("x", encoding="utf-8")
+        (self.subs / SUB.format(2).replace(".tc.ass", ".sc.vtt")).write_text("x", encoding="utf-8")
+
+        run = pipeline.pair(self.scan(), policy="auto")
+        self.assertEqual(run.paired, 4)
+        self.assertEqual(run.pending, 0)
+        targets = {p.sub.path.suffix: p.target.name for p in run.result.pairs if p.sub.path.suffix != ".ass"}
+        self.assertTrue(targets[".srt"].endswith(".tc.srt"), targets)
+        self.assertTrue(targets[".vtt"].endswith(".sc.vtt"), targets)
+
+    def test_mixed_formats_for_same_episode_do_not_conflict(self) -> None:
+        base = self.subs / SUB.format(1).replace(".tc.ass", "")
+        (self.subs / (base.name + ".ass")).write_text("x", encoding="utf-8")
+        (self.subs / (base.name + ".srt")).write_text("x", encoding="utf-8")
+        (self.subs / (base.name + ".vtt")).write_text("x", encoding="utf-8")
+        run = pipeline.pair(self.scan(), policy="auto")
+        self.assertEqual(run.pending, 0)
+        self.assertEqual(run.result.conflicts, [])
+        self.assertEqual(sum(1 for p in run.result.pairs if p.sub.path.stem == base.name), 3)
 
 
 class TestPairWithLlm(PipelineCase):

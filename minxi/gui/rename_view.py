@@ -1,7 +1,7 @@
 """字幕预配工作台（夜航 · 剪辑台布局）：两个目录 → 扫描 → AI 匹配 → 执行改名。
 
 流程固定为四步，按钮顺序就是操作顺序：
-  1. 选字幕目录（只收 .ass）
+  1. 选字幕目录（收常见外挂字幕格式：.ass / .ssa / .srt / .vtt / ...）
   2. 选视频目录（只收 .mkv）
   3. 扫描全部：两侧目录各扫一遍，并先做确定性规则预配
   4. AI 匹配：只把规则没配上的待定项交给在线大模型
@@ -52,8 +52,8 @@ class RenameView(QWidget):
     settings_requested = Signal()
     run_changed = Signal(object)
 
-    SUB_EXTS: tuple[str, ...] = (".ass",)
-    VIDEO_EXTS: tuple[str, ...] = (".mkv",)
+    SUB_EXTS: tuple[str, ...] = pipeline.DEFAULT_SUB_EXTS
+    VIDEO_EXTS: tuple[str, ...] = pipeline.DEFAULT_VIDEO_EXTS
 
     def __init__(
         self,
@@ -76,7 +76,7 @@ class RenameView(QWidget):
 
         # --- 两个目录 ---
         self.sub_edit = QLineEdit(self)
-        self.sub_edit.setPlaceholderText("字幕所在目录（只扫描 .ass）")
+        self.sub_edit.setPlaceholderText("字幕所在目录（.ass / .srt / .vtt 等常见字幕格式）")
         self.sub_edit.setText(cfg.match_sub_dir)
         self.sub_edit.setCursorPosition(0)
 
@@ -93,7 +93,7 @@ class RenameView(QWidget):
         sub_field = FieldBox(self.sub_edit, sub_browse, self)
         video_field = FieldBox(self.video_edit, video_browse, self)
 
-        sub_col = self._field_column("字幕目录", "只收 .ass", sub_field)
+        sub_col = self._field_column("字幕目录", "常见字幕格式", sub_field)
         video_col = self._field_column("视频目录", "只收 .mkv", video_field)
 
         paths_card = QFrame(self)
@@ -169,7 +169,8 @@ class RenameView(QWidget):
         bar.addWidget(self.apply_btn)
 
         hint = QLabel(
-            "字幕目录只收 .ass，视频目录只收 .mkv。扫描会先做免费规则预配；"
+            f"字幕目录收 {' / '.join(self.SUB_EXTS)}，目标名沿用原字幕扩展名；"
+            "视频目录只收 .mkv。扫描会先做免费规则预配，"
             "余下的待定项再交给在线 AI 判断。",
             self,
         )
@@ -338,11 +339,16 @@ class RenameView(QWidget):
 
     # ------------------------------------------------------------------ 命令
 
-    def _scan_argv(self, path: str, ext: str) -> list[str]:
+    @staticmethod
+    def _ext_arg(exts: tuple[str, ...]) -> str:
+        """命令行 ``--ext`` 用不带点的逗号列表。"""
+        return ",".join(ext.lstrip(".") for ext in exts)
+
+    def _scan_argv(self, path: str, exts: tuple[str, ...]) -> list[str]:
         argv = ["rename", "scan", path]
         if self.recursive.isChecked():
             argv.append("-r")
-        argv += ["--ext", ext]
+        argv += ["--ext", self._ext_arg(exts)]
         return argv
 
     def _match_argv(self, *, ai: bool, apply: bool = False) -> list[str]:
@@ -355,7 +361,10 @@ class RenameView(QWidget):
         ]
         if self.recursive.isChecked():
             argv.append("-r")
-        argv += ["--ext", "ass", "--video-ext", "mkv"]
+        argv += [
+            "--ext", self._ext_arg(self.SUB_EXTS),
+            "--video-ext", self._ext_arg(self.VIDEO_EXTS),
+        ]
         if ai:
             argv.append("--llm")
         if apply:
@@ -422,8 +431,8 @@ class RenameView(QWidget):
             self.summary.setText("还没选全两个目录")
             return
 
-        self.console.echo(self._scan_argv(sub, "ass"))
-        self.console.echo(self._scan_argv(video, "mkv"))
+        self.console.echo(self._scan_argv(sub, self.SUB_EXTS))
+        self.console.echo(self._scan_argv(video, self.VIDEO_EXTS))
         self._applied = False
         self._applied_count = 0
         self._run = None
@@ -465,20 +474,24 @@ class RenameView(QWidget):
             return
 
         self._fill_table()
-        self.console.write(
-            f"扫描完成：字幕 {len(run.subs)} 个（.ass）· 视频 {len(run.videos)} 个（.mkv）",
-            "ok",
-        )
+        sub_kinds = self._ext_counts(run.subs)
+        video_kinds = self._ext_counts(run.videos)
+        sub_desc = f"字幕 {len(run.subs)} 个" + (f"（{sub_kinds}）" if sub_kinds else "")
+        video_desc = f"视频 {len(run.videos)} 个" + (f"（{video_kinds}）" if video_kinds else "")
+        self.console.write(f"扫描完成：{sub_desc} · {video_desc}", "ok")
         if not run.subs:
-            self.console.write("字幕目录里没有 .ass 文件。", "error")
-            hint = self._subdir_hint(run.sub_root, ".ass")
+            self.console.write(
+                f"字幕目录里没有支持的扩展名字幕文件（{' / '.join(self.SUB_EXTS)}）。",
+                "error",
+            )
+            hint = self._subdir_hint(run.sub_root, self.SUB_EXTS)
             if hint:
                 self.console.write(hint, "warn")
-            self.summary.setText("字幕目录里没有 .ass 文件")
+            self.summary.setText("字幕目录里没有支持的字幕文件")
             return
         if not run.videos:
             self.console.write("视频目录里没有 .mkv 文件。", "error")
-            hint = self._subdir_hint(run.video_root, ".mkv")
+            hint = self._subdir_hint(run.video_root, self.VIDEO_EXTS)
             if hint:
                 self.console.write(hint, "warn")
             self.summary.setText("视频目录里没有 .mkv 文件")
@@ -934,11 +947,21 @@ class RenameView(QWidget):
 
         return [step1, step2, step3, step4, step5]
 
-    def _subdir_hint(self, root: Path, ext: str) -> str:
+    @staticmethod
+    def _ext_counts(paths: list[Path]) -> str:
+        """把一批文件按扩展名计数，写成 ``.ass 4 · .srt 2`` 给终端看。"""
+        counts: dict[str, int] = {}
+        for path in paths:
+            key = path.suffix.lower() or "(无后缀)"
+            counts[key] = counts.get(key, 0) + 1
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        return " · ".join(f"{ext} {count}" for ext, count in ordered)
+
+    def _subdir_hint(self, root: Path, exts: tuple[str, ...]) -> str:
         """子目录里有目标文件却没扫到时，给一句能直接照做的提示。"""
         if self.recursive.isChecked():
             return ""
-        evidence = pipeline.subdir_evidence(root, ext)
+        evidence = pipeline.subdir_evidence(root, exts)
         if not evidence:
             return ""
         return f"提示：{evidence}，勾选「含子目录」后重新扫描。"
