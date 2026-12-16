@@ -623,8 +623,11 @@ QPushButton[variant="danger"]:disabled {{ background: {DANGER_DISABLED_BG}; bord
 QPushButton[variant="dangerSolid"] {{ background: {DANGERSOLID_BG}; border-color: {DANGERSOLID_BG}; color: {DANGERSOLID_TEXT}; font-weight: 700; }}
 QPushButton[variant="dangerSolid"]:hover {{ background: {DANGERSOLID_HOVER}; border-color: {DANGERSOLID_HOVER}; }}
 QPushButton[variant="filter"] {{ padding: 0 14px; }}
+QPushButton[variant="pill"] {{ padding: 0 10px; }}
 QPushButton[variant="filter"]:checked,
-QPushButton[variant="filter"]:checked:hover {{
+QPushButton[variant="filter"]:checked:hover,
+QPushButton[variant="pill"]:checked,
+QPushButton[variant="pill"]:checked:hover {{
     background: {FILTER_ON_BG}; border: 1px solid {FILTER_ON_BORDER};
     color: {FILTER_ON_TEXT}; font-weight: 600;
 }}

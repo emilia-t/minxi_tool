@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import sys
 
@@ -58,10 +59,15 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.cfg = config_mod.Config.load()
+        # 本次启动实际生效的界面缩放（设置页里改完要重启才会变，所以和配置分开记）
+        self._active_scale = config_mod.normalize_ui_scale(
+            getattr(self.cfg, "ui_scale", config_mod.UI_SCALE_DEFAULT)
+        )
 
         self.setWindowTitle(f"minxi_tool {__version__}")
-        self.resize(1440, 900)
-        self.setMinimumSize(1160, 720)
+        init_w, init_h, min_w, min_h = self._initial_window_size()
+        self.resize(init_w, init_h)
+        self.setMinimumSize(min_w, min_h)
 
         # ---------------- 终端坞（先建 console，各页面都要往里写） ----------------
         self.console = ConsoleWidget(self)
@@ -77,7 +83,9 @@ class MainWindow(QMainWindow):
         self.cleanup_view = CleanupView(self.console, self.cfg, self)
         self.anime_view = AnimeView(self.console, self.cfg, self)
         self.anime_view.settings_requested.connect(self._open_settings)
-        self.settings_view = SettingsView(self.cfg, self.console, self)
+        self.settings_view = SettingsView(
+            self.cfg, self.console, self, active_scale=self._active_scale
+        )
 
         self.stack = QStackedWidget(self)
         self.stack.setMinimumWidth(self.CONTENT_MIN)
@@ -174,10 +182,35 @@ class MainWindow(QMainWindow):
         shortcut.activated.connect(self.console.focus_input)
 
         self.console.write(f"minxi_tool {__version__} · 命令行与界面共用同一内核", "muted")
+        if self._active_scale != config_mod.UI_SCALE_DEFAULT:
+            self.console.write(f"界面大小：{self._active_scale}% 缩放", "muted")
         self.console.write("输入 help 查看用法，Ctrl+K 聚焦终端", "muted")
         self._on_tool("rename")
 
     # ------------------------------------------------------------------ 布局
+
+    def _initial_window_size(self) -> tuple[int, int, int, int]:
+        """返回 (初始宽, 初始高, 最小宽, 最小高)。
+
+        默认 1440×900；屏幕可用区不够大或界面被放大时按可用区收紧，
+        免得窗口一开就超出屏幕（QScreen.availableGeometry 已经是除以缩放系数后的逻辑像素）。
+        """
+        init_w, init_h, min_w, min_h = 1440, 900, 1160, 720
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return init_w, init_h, min_w, min_h
+        avail = screen.availableGeometry()
+        if avail.width() <= 0 or avail.height() <= 0:
+            return init_w, init_h, min_w, min_h
+        # 960×560 是主界面布局能压到的下限（内容区最小 560 + 终端最小 300 + 图标轨 76 与最小行高）
+        fit_w = max(960, avail.width() - 32)
+        fit_h = max(560, avail.height() - 48)
+        return (
+            min(init_w, fit_w),
+            min(init_h, fit_h),
+            min(min_w, fit_w),
+            min(min_h, fit_h),
+        )
 
     def _build_dock_head(self) -> QWidget:
         head = QWidget(self.dock)
@@ -363,13 +396,25 @@ class MainWindow(QMainWindow):
 
 
 def run_gui(argv: list[str] | None = None) -> int:
+    try:
+        cfg = config_mod.Config.load()
+    except Exception:  # noqa: BLE001 - 配置坏了也要能打开界面
+        cfg = None
+    mode = getattr(cfg, "ui_mode", "dark") if cfg is not None else "dark"
+    scale = config_mod.normalize_ui_scale(
+        getattr(cfg, "ui_scale", config_mod.UI_SCALE_DEFAULT)
+        if cfg is not None
+        else config_mod.UI_SCALE_DEFAULT
+    )
+    # 整界面等比缩放必须在 QApplication 创建之前设好；默认 100% 时不动它
+    if scale != config_mod.UI_SCALE_DEFAULT:
+        os.environ["QT_SCALE_FACTOR"] = config_mod.ui_scale_factor(scale)
+    # 125% / 175% 这类分数缩放不取整，保持与所选档位一致
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
     QApplication.setApplicationName("minxi_tool")
     qapp = QApplication(sys.argv[:1])
-    mode = "dark"
-    try:
-        mode = getattr(config_mod.Config.load(), "ui_mode", "dark")
-    except Exception:  # noqa: BLE001 - 配置坏了也要能打开界面
-        mode = "dark"
     theme.apply_theme(qapp, mode)
     window = MainWindow()
     window.show()

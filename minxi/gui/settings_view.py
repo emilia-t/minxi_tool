@@ -7,10 +7,13 @@ Ollama / vLLM 都能填在这里。地址末尾带不带 /v1 都行，代码会�
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QProcess, Qt
 from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -71,6 +74,8 @@ class SettingsView(QWidget):
         cfg: config_mod.Config,
         console: ConsoleWidget,
         parent: QWidget | None = None,
+        *,
+        active_scale: int | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("page")
@@ -79,6 +84,11 @@ class SettingsView(QWidget):
         self.console = console
         self._tasks: list[Task] = []
         self._pending_restart = False
+        self._active_scale = config_mod.normalize_ui_scale(
+            active_scale
+            if active_scale is not None
+            else getattr(cfg, "ui_scale", config_mod.UI_SCALE_DEFAULT)
+        )
 
         body = QWidget()
         body.setObjectName("settingsBody")
@@ -89,11 +99,67 @@ class SettingsView(QWidget):
         layout.addWidget(
             page_header(
                 "设置",
-                "在线 AI 服务、文件位置与 BT 下载器；文件位置里的日志目录保存后立即生效。",
+                "界面大小、在线 AI 服务、文件位置与 BT 下载器；界面大小点选即保存、重启后生效，"
+                "日志目录保存后立即生效。",
             )
         )
 
+        # ---------------------------------------------------------- 界面大小
+        layout.addWidget(_section("界面大小", body))
+        layout.addWidget(
+            _hint(
+                "把整个界面等比例缩放：文字、按钮、图标、表格行高与间距一起变，最高 300%。\n"
+                "默认 100%，另有 125% / 150% / 175% / 200% / 250% / 300% 六档可选；"
+                "点选后立即保存并写入配置，重启 minxi_tool 后按新的大小打开。",
+                body,
+            )
+        )
+
+        self.scale_group = QButtonGroup(body)
+        self.scale_group.setExclusive(True)
+        self.scale_buttons: dict[int, QPushButton] = {}
+        scale_row = QHBoxLayout()
+        scale_row.setSpacing(6)
+        scale_row.addWidget(QLabel("界面缩放", body))
+        for percent in config_mod.UI_SCALES:
+            is_default = percent == config_mod.UI_SCALE_DEFAULT
+            button = QPushButton(f"{percent}%", body)
+            button.setCheckable(True)
+            set_variant(button, "pill")
+            button.setToolTip(
+                "默认大小"
+                if is_default
+                else f"界面放大到 {percent}%（{config_mod.ui_scale_factor(percent)} 倍），重启后生效"
+            )
+            button.clicked.connect(
+                lambda _checked=False, p=percent: self._choose_scale(p)
+            )
+            self.scale_group.addButton(button)
+            self.scale_buttons[percent] = button
+            scale_row.addWidget(button)
+        scale_row.addStretch(1)
+        layout.addLayout(scale_row)
+
+        self.scale_current = QLabel("", body)
+        self.scale_current.setProperty("role", "hint")
+        layout.addWidget(self.scale_current)
+
+        self.scale_note = QLabel("", body)
+        self.scale_note.setObjectName("restartHint")
+        self.scale_note.setWordWrap(True)
+        self.scale_restart_btn = QPushButton("立即重启", body)
+        self.scale_restart_btn.setToolTip("关闭当前窗口并按新的界面大小重新打开 minxi_tool")
+        self.scale_restart_btn.clicked.connect(self._restart_now)
+        scale_note_row = QHBoxLayout()
+        scale_note_row.setSpacing(8)
+        scale_note_row.addWidget(self.scale_note, 1)
+        scale_note_row.addWidget(self.scale_restart_btn, 0)
+        layout.addLayout(scale_note_row)
+        self.scale_note.hide()
+        self.scale_restart_btn.hide()
+
         # ---------------------------------------------------------- AI 服务
+        layout.addWidget(_rule(body))
         layout.addWidget(_section("在线 AI 服务", body))
         layout.addWidget(
             _hint(
@@ -309,14 +375,23 @@ class SettingsView(QWidget):
 
         retry_row = QHBoxLayout()
         retry_row.setSpacing(6)
-        retry_row.addWidget(QLabel("失败自动重试", body))
+        retry_row.addWidget(QLabel("重试次数", body))
         retry_row.addWidget(self.bt_retries)
         retry_row.addSpacing(10)
         retry_row.addWidget(QLabel("每次重试等待", body))
         retry_row.addWidget(self.bt_retry_delay)
-        retry_row.addSpacing(10)
-        retry_row.addWidget(self.bt_notify)
         retry_row.addStretch(1)
+
+        # 提醒勾选框单独一行：整行挤在一起会把设置页撑到 760 px 宽，界面放大后必然横向滚动
+        notify_row = QHBoxLayout()
+        notify_row.setSpacing(0)
+        notify_row.addWidget(self.bt_notify)
+        notify_row.addStretch(1)
+
+        retry_box = QVBoxLayout()
+        retry_box.setSpacing(8)
+        retry_box.addLayout(retry_row)
+        retry_box.addLayout(notify_row)
 
         bt_grid = QGridLayout()
         bt_grid.setHorizontalSpacing(10)
@@ -330,7 +405,7 @@ class SettingsView(QWidget):
         bt_grid.addWidget(QLabel("内置下载器", body), 3, 0)
         bt_grid.addLayout(bt_row, 3, 1)
         bt_grid.addWidget(QLabel("失败与提醒", body), 4, 0)
-        bt_grid.addLayout(retry_row, 4, 1)
+        bt_grid.addLayout(retry_box, 4, 1)
         bt_grid.setColumnStretch(1, 1)
         layout.addLayout(bt_grid)
 
@@ -446,6 +521,7 @@ class SettingsView(QWidget):
             self.restart_hint.show()
         elif not self._pending_restart:
             self.restart_hint.hide()
+        self._refresh_scale_note()
 
     def _refresh_path_note(self) -> None:
         source, _note = config_mod.config_source()
@@ -473,6 +549,98 @@ class SettingsView(QWidget):
         self.base_edit.setText(base_url)
         self.model_edit.setText(model)
         self._set_status("已填入预设，别忘了保存。", "warn")
+
+    # ------------------------------------------------------------------ 界面大小
+
+    def _selected_scale(self) -> int:
+        for percent, button in self.scale_buttons.items():
+            if button.isChecked():
+                return percent
+        return config_mod.normalize_ui_scale(
+            getattr(self.cfg, "ui_scale", config_mod.UI_SCALE_DEFAULT)
+        )
+
+    def _refresh_scale_note(self) -> None:
+        """同步档位选中态，并说明「已保存 vs 当前生效」与是否需要重启。"""
+        saved = config_mod.normalize_ui_scale(
+            getattr(self.cfg, "ui_scale", config_mod.UI_SCALE_DEFAULT)
+        )
+        for percent, button in self.scale_buttons.items():
+            button.setChecked(percent == saved)
+        active = self._active_scale
+        suffix = "（默认大小）" if active == config_mod.UI_SCALE_DEFAULT else ""
+        if saved != active:
+            self.scale_current.setText(
+                f"当前生效：{active}%{suffix} · 已保存：{saved}%（重启后生效）"
+            )
+            self.scale_note.setText(
+                f"界面大小已保存为 {saved}%。重启 minxi_tool 后，整个界面会按这个比例重新打开。"
+            )
+            self.scale_note.show()
+            self.scale_restart_btn.show()
+        else:
+            self.scale_current.setText(f"当前生效：{active}%{suffix}")
+            self.scale_note.hide()
+            self.scale_restart_btn.hide()
+
+    def _choose_scale(self, percent: int) -> None:
+        percent = config_mod.normalize_ui_scale(percent)
+        previous = config_mod.normalize_ui_scale(
+            getattr(self.cfg, "ui_scale", config_mod.UI_SCALE_DEFAULT)
+        )
+        self.cfg.ui_scale = percent
+        try:
+            self.cfg.save()
+        except OSError as exc:
+            self.cfg.ui_scale = previous
+            self._refresh_scale_note()
+            self._set_status(f"界面大小保存失败：{exc}", "error")
+            self.console.write(f"界面大小保存失败：{exc}", "error")
+            return
+        self._refresh_scale_note()
+        if percent != previous:
+            if percent == self._active_scale:
+                note = "（与当前生效大小一致）"
+            else:
+                note = "，重启 minxi_tool 后生效"
+            self.console.write(f"界面大小已设为 {percent}%{note}", "ok")
+
+    def _restart_now(self) -> None:
+        saved = config_mod.normalize_ui_scale(
+            getattr(self.cfg, "ui_scale", config_mod.UI_SCALE_DEFAULT)
+        )
+        if saved == self._active_scale:
+            self._refresh_scale_note()
+            return
+        answer = QMessageBox.question(
+            self,
+            "重启 minxi_tool",
+            f"现在以 {saved}% 的界面大小重新打开 minxi_tool？\n\n"
+            "当前窗口会关闭，正在进行的任务（改名、下载等）会被中断。",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        try:
+            self.cfg.save()
+        except OSError as exc:
+            self._set_status(f"保存失败，无法重启：{exc}", "error")
+            return
+        project_root = str(Path(__file__).resolve().parents[2])
+        started = QProcess.startDetached(sys.executable, ["-m", "minxi"], project_root)
+        if isinstance(started, tuple):
+            started = bool(started and started[0])
+        if not started:
+            self._set_status(
+                f"没能自动重启，请手动关闭并重新打开 minxi_tool（已保存 {saved}%）。",
+                "warn",
+            )
+            return
+        self.window().close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     # ------------------------------------------------------------------ 文件位置
 
@@ -670,6 +838,7 @@ class SettingsView(QWidget):
         self.cfg.llm_model = self.model_edit.text().strip()
         self.cfg.llm_api_key = self.key_edit.text().strip()
         self.cfg.llm_max_items = self.max_items.value()
+        self.cfg.ui_scale = self._selected_scale()
         self.cfg.log_dir = log_value
         self.cfg.anime_engine = engine
         self.cfg.bitcomet_dir = bitcomet_dir

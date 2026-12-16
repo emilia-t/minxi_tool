@@ -178,5 +178,47 @@ class TestLogDir(TempAppData):
         self.assertEqual(logfile.log_dir(), self.appdata / "minxi" / "logs")
 
 
+class TestUiScale(unittest.TestCase):
+    def test_presets(self) -> None:
+        self.assertEqual(config_mod.UI_SCALE_DEFAULT, 100)
+        self.assertEqual(config_mod.UI_SCALES, (100, 125, 150, 175, 200, 250, 300))
+
+    def test_normalize_keeps_supported(self) -> None:
+        for percent in config_mod.UI_SCALES:
+            self.assertEqual(config_mod.normalize_ui_scale(percent), percent)
+            self.assertEqual(config_mod.normalize_ui_scale(str(percent)), percent)
+
+    def test_normalize_snaps_nearest_and_bad_values_fall_back(self) -> None:
+        self.assertEqual(config_mod.normalize_ui_scale(130), 125)
+        self.assertEqual(config_mod.normalize_ui_scale(137), 125)
+        self.assertEqual(config_mod.normalize_ui_scale(138), 150)
+        self.assertEqual(config_mod.normalize_ui_scale(290), 300)
+        self.assertEqual(config_mod.normalize_ui_scale(999), 300)
+        self.assertEqual(config_mod.normalize_ui_scale(10), 100)
+        for bad in (None, "", "abc", [], 1.5j):
+            self.assertEqual(config_mod.normalize_ui_scale(bad), 100)
+
+    def test_scale_factor_text(self) -> None:
+        self.assertEqual(config_mod.ui_scale_factor(100), "1")
+        self.assertEqual(config_mod.ui_scale_factor(125), "1.25")
+        self.assertEqual(config_mod.ui_scale_factor(150), "1.5")
+        self.assertEqual(config_mod.ui_scale_factor(175), "1.75")
+        self.assertEqual(config_mod.ui_scale_factor(200), "2")
+        self.assertEqual(config_mod.ui_scale_factor(250), "2.5")
+        self.assertEqual(config_mod.ui_scale_factor(300), "3")
+        self.assertEqual(config_mod.ui_scale_factor(149), "1.5")
+
+    def test_config_roundtrip_and_default(self) -> None:
+        cfg = config_mod.Config()
+        self.assertEqual(cfg.ui_scale, 100)
+        self.assertEqual(cfg.ui_mode, "dark")
+        self.assertEqual(cfg.dock_width, 348)
+        cfg.ui_scale = 175
+        cfg.save()
+        data = json.loads(config_mod.config_path().read_text(encoding="utf-8"))
+        self.assertEqual(data["ui_scale"], 175)
+        self.assertEqual(config_mod.Config.load().ui_scale, 175)
+
+
 if __name__ == "__main__":
     unittest.main()

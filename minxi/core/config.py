@@ -23,6 +23,27 @@ APP_NAME = "minxi"
 ENV_CONFIG = "MINXI_CONFIG"
 POINTER_NAME = "config.path"
 
+# 界面大小（百分比）：默认 100%，另设 125%–300% 六档；超过默认值时经 QT_SCALE_FACTOR 整界面等比放大
+UI_SCALE_DEFAULT = 100
+UI_SCALES: tuple[int, ...] = (100, 125, 150, 175, 200, 250, 300)
+
+
+def normalize_ui_scale(value: object) -> int:
+    """把配置里的界面缩放收敛到支持的档位（坏值回落 100%，其余取最近档）。"""
+    try:
+        percent = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return UI_SCALE_DEFAULT
+    if percent in UI_SCALES:
+        return percent
+    return min(UI_SCALES, key=lambda step: (abs(step - percent), step))
+
+
+def ui_scale_factor(percent: int) -> str:
+    """把 125 这样的百分比换成 QT_SCALE_FACTOR 用的字符串（如 "1.25"）。"""
+    scale = normalize_ui_scale(percent)
+    return f"{scale / 100:.2f}".rstrip("0").rstrip(".")
+
 
 def app_dir() -> Path:
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
@@ -76,8 +97,9 @@ class Config:
     recursive: bool = False
     default_template: str = "{title} S{season:02}E{episode:02} [{lang}]"
     console_height: int = 130
-    # 界面主题（dark 黑夜 / light 白天）与右侧终端坞宽度（像素）
+    # 界面主题（dark 黑夜 / light 白天）、界面缩放（百分比）与右侧终端坞宽度（像素）
     ui_mode: str = "dark"
+    ui_scale: int = UI_SCALE_DEFAULT
     dock_width: int = 348
     video_exts: list[str] = field(
         default_factory=lambda: [".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".mov"]
