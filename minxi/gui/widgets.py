@@ -214,8 +214,8 @@ class TopBar(QWidget):
 
     def refresh_theme(self) -> None:
         self.wordmark.setText(
-            "minxi&nbsp;<span style='font-weight:400; color:"
-            f"{theme.WORDMARK_SUB}'>tool</span>"
+            "mx_anime<span style='font-weight:400; color:"
+            f"{theme.WORDMARK_SUB}'>_tool</span>"
         )
         self.kernel.setText(
             f"<span style='color:{theme.TEAL}'>●</span>&nbsp; 内核就绪"
