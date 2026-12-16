@@ -386,6 +386,123 @@ class ThemeSwitch(QAbstractButton):
         painter.restore()
 
 
+# ------------------------------------------------------------------ 菜单展开按钮
+
+
+class RailToggle(QAbstractButton):
+    """图标轨中部的展开 / 收起按钮：胶囊描边 + 旋转箭头 + 行动文案。
+
+    收起时只显示箭头；展开过程中箭头随进度旋转 180°，宽度拉开后淡入文案。
+    """
+
+    COLLAPSED_W = 48
+    HEIGHT = 30
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("railToggle")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setMouseTracking(True)
+        self.setAccessibleName("展开 / 收起左侧菜单")
+        self.setToolTip("展开菜单，显示完整功能名称")
+        self._hover = False
+        self._pressed = False
+        self._progress = 0.0
+
+    def set_progress(self, value: float) -> None:
+        self._progress = max(0.0, min(1.0, float(value)))
+        self.setToolTip(
+            "收起菜单，只保留图标与简称"
+            if self._progress > 0.001
+            else "展开菜单，显示完整功能名称"
+        )
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        width = float(self.width())
+        height = float(self.height())
+        p = self._progress
+        active = self._hover or self._pressed
+
+        rect = QRectF(0.6, 0.6, width - 1.2, height - 1.2)
+        radius = (height - 1.2) / 2.0
+        painter.setPen(QPen(QColor(theme.TEAL) if active else theme.qc("LINE_2"), 1.0))
+        painter.setBrush(
+            theme.qc("RAIL_ACTIVE_BG") if active else theme.qc("RAIL_HOVER_BG")
+        )
+        painter.drawRoundedRect(rect, radius, radius)
+
+        ink = QColor(theme.TEAL) if active else theme.qc("RAIL_HOVER_INK")
+        label = "收起菜单" if p > 0.001 else "展开菜单"
+        alpha = max(0.0, min(1.0, (width - 76.0) / 56.0))
+        text_w = 0.0
+        if alpha > 0.02:
+            font = theme.ui_font(11, 500)
+            painter.setFont(font)
+            text_w = float(painter.fontMetrics().horizontalAdvance(label))
+        gap = 6.0 if alpha > 0.02 else 0.0
+        total = 10.0 + gap + text_w
+        start_x = (width - total) / 2.0
+        center_x = start_x + 5.0
+        center_y = height / 2.0
+
+        # 箭头：收起朝右，随进度旋转到朝左
+        angle = math.pi * p
+        cos_a, sin_a = math.cos(angle), math.sin(angle)
+        points = []
+        for px, py in ((-2.2, -4.6), (2.4, 0.0), (-2.2, 4.6)):
+            points.append(
+                QPointF(
+                    center_x + px * cos_a - py * sin_a,
+                    center_y + px * sin_a + py * cos_a,
+                )
+            )
+        pen = QPen(ink, 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPolyline(points)
+
+        if alpha > 0.02:
+            painter.save()
+            painter.setOpacity(alpha)
+            painter.setFont(theme.ui_font(11, 500))
+            painter.setPen(ink)
+            painter.drawText(
+                QRectF(start_x + 16.0, 0.0, text_w + 2.0, height),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                label,
+            )
+            painter.restore()
+        painter.end()
+
+
 # ------------------------------------------------------------------ 图标导航轨
 
 
@@ -393,6 +510,8 @@ class IconRail(QWidget):
     """76px 图标轨：每个工具一个 60×58 的图标 + 短标签，选中项青绿竖条。
 
     最下方（左下角）固定放主题开关，不用进菜单就能切白天 / 黑夜。
+    中部的展开按钮把轨道从 76px 动画展开到 ``EXPANDED_WIDTH``（248px），
+    展开后每项显示完整功能名称与一句简述；再点收起回到图标 + 简称。
     高度不足 ``NORMAL_MIN_H``（放大到 200% 以上、窗口被屏幕压矮时）会自动
     压紧行距并隐藏文字标签，保证设置入口和主题开关仍露在窗口里。
     """
@@ -400,6 +519,7 @@ class IconRail(QWidget):
     chosen = Signal(str)
 
     WIDTH = 76
+    EXPANDED_WIDTH = 248
     ITEM_W = 60
     ITEM_H = 58
     ITEM_X = 8
@@ -413,6 +533,7 @@ class IconRail(QWidget):
     COMPACT_SWITCH_GAP = 4
     COMPACT_BOTTOM = 6
     COMPACT_LABEL_MIN_H = 44.0
+    EXPAND_MS = 220
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -436,19 +557,52 @@ class IconRail(QWidget):
         self._tips: dict[str, str] = {
             spec.key: spec.summary for spec in (*app_mod.TOOLS, *app_mod.SYSTEM_TOOLS)
         }
+        self._full_names: dict[str, tuple[str, str]] = {
+            spec.key: (spec.name, spec.summary)
+            for spec in (*app_mod.TOOLS, *app_mod.SYSTEM_TOOLS)
+        }
+
+        # 展开状态：_progress 0 = 收起（76px），1 = 展开（248px）
+        self._expanded = False
+        self._progress = 0.0
+        self._exp_anim = QVariantAnimation(self)
+        self._exp_anim.setDuration(self.EXPAND_MS)
+        self._exp_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._exp_anim.valueChanged.connect(self._on_expand_value)
+
+        self.toggle = RailToggle(self)
+        self.toggle.clicked.connect(self.toggle_expanded)
 
         self.theme_switch = ThemeSwitch(self)
         self.theme_switch.move((self.WIDTH - self.theme_switch.width()) // 2, 0)
+        self._layout_children()
 
     # ---- 坐标 ----
+    def _item_w(self) -> float:
+        full = max(float(self.ITEM_W), float(self.width()) - 2.0 * self.ITEM_X)
+        return float(self.ITEM_W) + (full - float(self.ITEM_W)) * self._progress
+
     def _main_rect(self, index: int) -> QRectF:
         y = self.TOP_PAD + index * (self.ITEM_H + self.ITEM_GAP)
-        return QRectF(self.ITEM_X, y, self.ITEM_W, self.ITEM_H)
+        return QRectF(self.ITEM_X, y, self._item_w(), self.ITEM_H)
 
     def _bottom_rect(self, index: int) -> QRectF:
         count = len(self._bottom)
         y = self.height() - self.BOTTOM_PAD - (count - index) * (self.ITEM_H + self.ITEM_GAP) + self.ITEM_GAP
-        return QRectF(self.ITEM_X, y, self.ITEM_W, self.ITEM_H)
+        return QRectF(self.ITEM_X, y, self._item_w(), self.ITEM_H)
+
+    def _gap_rect(self) -> QRectF:
+        """上部主要工具与底部系统入口（设置）之间的空白区，展开按钮就放在它的正中。"""
+        main_bottom = (
+            self.TOP_PAD + len(self._main) * (self.ITEM_H + self.ITEM_GAP) - self.ITEM_GAP
+            if self._main
+            else self.TOP_PAD
+        )
+        if self._bottom:
+            bottom_top = self._bottom_rect(0).top()
+        else:
+            bottom_top = self.height() - self.BOTTOM_PAD - self.theme_switch.height() - 8
+        return QRectF(0.0, float(main_bottom), float(self.WIDTH), max(0.0, bottom_top - main_bottom))
 
     def _entries(self):
         if self.height() >= self.NORMAL_MIN_H:
@@ -476,25 +630,87 @@ class IconRail(QWidget):
     def _compact(self) -> bool:
         return self.height() < self.NORMAL_MIN_H
 
+    def _can_expand(self) -> bool:
+        return (not self._compact()) and self._gap_rect().height() >= RailToggle.HEIGHT + 8.0
+
     def _key_at(self, pos: QPointF) -> str | None:
         for key, rect in self._entries():
             if rect.contains(pos):
                 return key
         return None
 
+    # ---- 展开 / 收起 ----
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    def toggle_expanded(self) -> None:
+        self.set_expanded(not self._expanded)
+
+    def set_expanded(self, expanded: bool, *, animate: bool = True) -> None:
+        expanded = bool(expanded) and self._can_expand()
+        target = 1.0 if expanded else 0.0
+        self._expanded = expanded
+        self._exp_anim.stop()
+        if not animate or abs(self._progress - target) < 0.001:
+            self._apply_progress(target)
+            return
+        self._exp_anim.setStartValue(float(self._progress))
+        self._exp_anim.setEndValue(target)
+        self._exp_anim.start()
+
+    def _on_expand_value(self, value) -> None:
+        self._apply_progress(float(value))
+
+    def _apply_progress(self, progress: float) -> None:
+        self._progress = max(0.0, min(1.0, progress))
+        width = int(round(self.WIDTH + (self.EXPANDED_WIDTH - self.WIDTH) * self._progress))
+        if width != self.width():
+            self.setFixedWidth(width)  # 触发 resizeEvent → 重新排布子控件
+        self.toggle.set_progress(self._progress)
+        self._layout_children()
+        self.update()
+
     # ---- 布局 ----
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        super().resizeEvent(event)
+    def _layout_children(self) -> None:
+        width = float(self.width())
         bottom = self.COMPACT_BOTTOM if self._compact() else 12
         self.theme_switch.move(
-            (self.WIDTH - self.theme_switch.width()) // 2,
+            int(round((width - self.theme_switch.width()) / 2.0)),
             self.height() - bottom - self.theme_switch.height(),
         )
+
+        gap = self._gap_rect()
+        btn_h = RailToggle.HEIGHT
+        if not self._can_expand() and self._progress <= 0.001:
+            self.toggle.hide()
+            return
+        self.toggle.show()
+        btn_w = max(
+            float(RailToggle.COLLAPSED_W),
+            min(float(self.EXPANDED_WIDTH - 28), width - 28.0),
+        )
+        btn_w = round(btn_w)
+        btn_y = int(round(gap.center().y() - btn_h / 2.0))
+        self.toggle.setGeometry(int(round((width - btn_w) / 2.0)), btn_y, btn_w, btn_h)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        if (self._expanded or self._progress > 0.0) and not self._can_expand():
+            # 窗口被压矮 / 进入紧凑模式：立即收起，保证设置入口和主题开关不被挡住
+            self._exp_anim.stop()
+            self._expanded = False
+            self._progress = 0.0
+            self.toggle.set_progress(0.0)
+            if self.width() != self.WIDTH:
+                self.setFixedWidth(self.WIDTH)
+                return
+        self._layout_children()
         self.update()
 
     def refresh_theme(self) -> None:
         self.update()
         self.theme_switch.update()
+        self.toggle.update()
 
     # ---- 交互 ----
     def select_key(self, key: str) -> None:
@@ -546,6 +762,7 @@ class IconRail(QWidget):
         painter.end()
 
     def _paint_item(self, painter: QPainter, key: str, rect: QRectF) -> None:
+        t = self._progress if not self._compact() else 0.0
         active = key == self._active
         hover = key == self._hover and not active
         item_h = rect.height()
@@ -556,7 +773,7 @@ class IconRail(QWidget):
             painter.setBrush(theme.qc("RAIL_ACTIVE_BG"))
             painter.drawRoundedRect(rect, radius, radius)
             painter.setBrush(QColor(theme.TEAL))
-            bar_h = min(30.0, max(14.0, item_h * 0.52))
+            bar_h = min(30.0, max(14.0, min(item_h, float(self.ITEM_H)) * 0.52))
             painter.drawRoundedRect(
                 QRectF(0, rect.center().y() - bar_h / 2.0, 3.4, bar_h), 1.7, 1.7
             )
@@ -570,29 +787,67 @@ class IconRail(QWidget):
             theme.RAIL_ACTIVE_INK if active else (theme.RAIL_HOVER_INK if hover else theme.RAIL_INK)
         )
         renderer = nav_renderer(key, icon_color)
-        show_label = item_h >= self.COMPACT_LABEL_MIN_H
-        if show_label:
-            content_h = 21.0 + 4.0 + 15.0
-            top = rect.top() + (item_h - content_h) / 2.0
-            icon_rect = QRectF(rect.center().x() - 10.5, top, 21, 21)
-            text_rect = QRectF(rect.left(), top + 25.0, rect.width(), 15)
-        else:
-            icon_rect = QRectF(
-                rect.center().x() - 10.5, rect.center().y() - 10.5, 21, 21
-            )
-            text_rect = None
-        renderer.render(painter, icon_rect)
+        show_short = item_h >= self.COMPACT_LABEL_MIN_H
 
-        if text_rect is not None:
-            font = theme.ui_font(10, 600 if active else 400)
-            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.2)
-            painter.setFont(font)
+        # 图标：收起时居中（带短标签时略偏上），展开后靠左并随进度平移
+        if show_short:
+            cy_short = rect.center().y() - 9.5
+        else:
+            cy_short = rect.center().y()
+        cx_short = rect.center().x()
+        cx_exp = rect.left() + 10.0 + 10.5
+        cx = cx_short + (cx_exp - cx_short) * t
+        cy = cy_short + (rect.center().y() - cy_short) * t
+        renderer.render(painter, QRectF(cx - 10.5, cy - 10.5, 21, 21))
+
+        # 短标签（收起态）：展开时较快淡出
+        if show_short:
+            alpha = max(0.0, 1.0 - t / 0.45)
+            if alpha > 0.02:
+                painter.save()
+                painter.setOpacity(alpha)
+                font = theme.ui_font(10, 600 if active else 400)
+                font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.2)
+                painter.setFont(font)
+                painter.setPen(QColor(icon_color))
+                painter.drawText(
+                    QRectF(rect.left(), rect.center().y() + 5.0, rect.width(), 15.0),
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                    NAV_LABELS.get(key, key),
+                )
+                painter.restore()
+
+        # 展开态：完整功能名称 + 一句简述，稍晚淡入并轻微左滑到位
+        alpha_exp = max(0.0, min(1.0, (t - 0.30) / 0.60))
+        if alpha_exp > 0.02 and show_short:
+            painter.save()
+            painter.setOpacity(alpha_exp)
+            slide = (1.0 - t) * 10.0
+            text_left = rect.left() + 10.0 + 21.0 + 10.0 + slide
+            text_w = max(40.0, rect.right() - 10.0 - text_left)
+            name, summary = self._full_names.get(key, (NAV_LABELS.get(key, key), ""))
+
+            painter.setFont(theme.ui_font(12, 600 if active else 500))
             painter.setPen(QColor(icon_color))
+            fm = painter.fontMetrics()
             painter.drawText(
-                text_rect,
-                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-                NAV_LABELS.get(key, key),
+                QRectF(text_left, rect.center().y() - 19.0, text_w, 19.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                fm.elidedText(name, Qt.TextElideMode.ElideRight, int(text_w)),
             )
+
+            if summary:
+                sub = QColor(icon_color)
+                sub.setAlpha(165)
+                painter.setFont(theme.ui_font(10, 400))
+                painter.setPen(sub)
+                sfm = painter.fontMetrics()
+                painter.drawText(
+                    QRectF(text_left, rect.center().y() + 1.0, text_w, 16.0),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    sfm.elidedText(summary, Qt.TextElideMode.ElideRight, int(text_w)),
+                )
+            painter.restore()
 
 
 # ------------------------------------------------------------------ 可调宽分隔条
