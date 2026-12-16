@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, Qt
+from PySide6.QtCore import QProcess, QTimer, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -140,21 +140,23 @@ class SettingsView(QWidget):
         scale_row.addStretch(1)
         layout.addLayout(scale_row)
 
+        # 当前生效 / 已保存说明与「立即重启」同排靠左：300% 放大后首屏也能直接点到重启
         self.scale_current = QLabel("", body)
         self.scale_current.setProperty("role", "hint")
-        layout.addWidget(self.scale_current)
+        self.scale_restart_btn = QPushButton("立即重启", body)
+        self.scale_restart_btn.setToolTip("关闭当前窗口并按新的界面大小重新打开 minxi_tool")
+        self.scale_restart_btn.clicked.connect(self._restart_now)
+        scale_status_row = QHBoxLayout()
+        scale_status_row.setSpacing(8)
+        scale_status_row.addWidget(self.scale_current, 0, Qt.AlignmentFlag.AlignVCenter)
+        scale_status_row.addWidget(self.scale_restart_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        scale_status_row.addStretch(1)
+        layout.addLayout(scale_status_row)
 
         self.scale_note = QLabel("", body)
         self.scale_note.setObjectName("restartHint")
         self.scale_note.setWordWrap(True)
-        self.scale_restart_btn = QPushButton("立即重启", body)
-        self.scale_restart_btn.setToolTip("关闭当前窗口并按新的界面大小重新打开 minxi_tool")
-        self.scale_restart_btn.clicked.connect(self._restart_now)
-        scale_note_row = QHBoxLayout()
-        scale_note_row.setSpacing(8)
-        scale_note_row.addWidget(self.scale_note, 1)
-        scale_note_row.addWidget(self.scale_restart_btn, 0)
-        layout.addLayout(scale_note_row)
+        layout.addWidget(self.scale_note)
         self.scale_note.hide()
         self.scale_restart_btn.hide()
 
@@ -598,12 +600,26 @@ class SettingsView(QWidget):
             self.console.write(f"界面大小保存失败：{exc}", "error")
             return
         self._refresh_scale_note()
-        if percent != previous:
-            if percent == self._active_scale:
-                note = "（与当前生效大小一致）"
-            else:
-                note = "，重启 minxi_tool 后生效"
-            self.console.write(f"界面大小已设为 {percent}%{note}", "ok")
+        if percent != self._active_scale:
+            self._reveal_scale_hint()
+            self.console.write(f"界面大小已设为 {percent}%，重启 minxi_tool 后生效", "ok")
+        elif percent != previous:
+            self.console.write(f"界面大小已设为 {percent}%（与当前生效大小一致）", "ok")
+
+    def _reveal_scale_hint(self) -> None:
+        """放大后窗口变矮，待重启提示可能落在视口外：滚动内外两层滚动区让它露出来。"""
+        if not self.scale_note.isVisible():
+            return
+        inner = self.findChild(QScrollArea)
+        outer = getattr(self.window(), "stage_scroll", None)
+
+        def reveal() -> None:
+            if inner is not None:
+                inner.ensureWidgetVisible(self.scale_restart_btn, 16, 24)
+            if outer is not None:
+                outer.ensureWidgetVisible(self.scale_restart_btn, 24, 24)
+
+        QTimer.singleShot(0, reveal)
 
     def _restart_now(self) -> None:
         saved = config_mod.normalize_ui_scale(

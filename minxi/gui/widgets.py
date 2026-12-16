@@ -387,6 +387,8 @@ class IconRail(QWidget):
     """76px 图标轨：每个工具一个 60×58 的图标 + 短标签，选中项青绿竖条。
 
     最下方（左下角）固定放主题开关，不用进菜单就能切白天 / 黑夜。
+    高度不足 ``NORMAL_MIN_H``（放大到 200% 以上、窗口被屏幕压矮时）会自动
+    压紧行距并隐藏文字标签，保证设置入口和主题开关仍露在窗口里。
     """
 
     chosen = Signal(str)
@@ -398,6 +400,13 @@ class IconRail(QWidget):
     ITEM_GAP = 4
     TOP_PAD = 10
     BOTTOM_PAD = 68  # 12 底边距 + 46 开关 + 10 间隔
+    # 完整布局（工具图标 + 标签）至少需要这么高；再矮就压紧行高并隐藏文字标签，
+    # 保证左下角的设置入口和主题开关在任何缩放下都露在窗口里。
+    NORMAL_MIN_H = 508
+    COMPACT_TOP = 6
+    COMPACT_SWITCH_GAP = 4
+    COMPACT_BOTTOM = 6
+    COMPACT_LABEL_MIN_H = 44.0
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -436,10 +445,30 @@ class IconRail(QWidget):
         return QRectF(self.ITEM_X, y, self.ITEM_W, self.ITEM_H)
 
     def _entries(self):
-        for index, item in enumerate(self._main):
-            yield item[0], self._main_rect(index)
-        for index, item in enumerate(self._bottom):
-            yield item[0], self._bottom_rect(index)
+        if self.height() >= self.NORMAL_MIN_H:
+            for index, item in enumerate(self._main):
+                yield item[0], self._main_rect(index)
+            for index, item in enumerate(self._bottom):
+                yield item[0], self._bottom_rect(index)
+            return
+        # 压紧模式：所有工具等距排到主题开关上方，不分成「上部主要 / 底部系统」两段
+        items = [*self._main, *self._bottom]
+        if not items:
+            return
+        height = float(self.height())
+        switch_top = height - self.COMPACT_BOTTOM - self.theme_switch.height()
+        top = float(self.COMPACT_TOP)
+        area = max(1.0, switch_top - self.COMPACT_SWITCH_GAP - top)
+        slot = area / len(items)
+        item_h = max(24.0, min(float(self.ITEM_H), slot - 2.0))
+        for index, (key, _name) in enumerate(items):
+            center_y = top + (index + 0.5) * slot
+            yield key, QRectF(
+                float(self.ITEM_X), center_y - item_h / 2.0, float(self.ITEM_W), item_h
+            )
+
+    def _compact(self) -> bool:
+        return self.height() < self.NORMAL_MIN_H
 
     def _key_at(self, pos: QPointF) -> str | None:
         for key, rect in self._entries():
@@ -450,10 +479,12 @@ class IconRail(QWidget):
     # ---- 布局 ----
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
+        bottom = self.COMPACT_BOTTOM if self._compact() else 12
         self.theme_switch.move(
             (self.WIDTH - self.theme_switch.width()) // 2,
-            self.height() - 12 - self.theme_switch.height(),
+            self.height() - bottom - self.theme_switch.height(),
         )
+        self.update()
 
     def refresh_theme(self) -> None:
         self.update()
@@ -511,36 +542,51 @@ class IconRail(QWidget):
     def _paint_item(self, painter: QPainter, key: str, rect: QRectF) -> None:
         active = key == self._active
         hover = key == self._hover and not active
+        item_h = rect.height()
+        radius = 8.0 if item_h >= 40.0 else 6.0
 
         if active:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(theme.qc("RAIL_ACTIVE_BG"))
-            painter.drawRoundedRect(rect, 8, 8)
+            painter.drawRoundedRect(rect, radius, radius)
             painter.setBrush(QColor(theme.TEAL))
-            painter.drawRoundedRect(QRectF(0, rect.top() + 14, 3.4, 30), 1.7, 1.7)
+            bar_h = min(30.0, max(14.0, item_h * 0.52))
+            painter.drawRoundedRect(
+                QRectF(0, rect.center().y() - bar_h / 2.0, 3.4, bar_h), 1.7, 1.7
+            )
         elif hover:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(theme.qc("RAIL_HOVER_BG"))
-            painter.drawRoundedRect(rect, 8, 8)
+            painter.drawRoundedRect(rect, radius, radius)
 
         # SVG 图标颜色用具体色值做缓存键，这里直接取最接近的十六进制色
         icon_color = (
             theme.RAIL_ACTIVE_INK if active else (theme.RAIL_HOVER_INK if hover else theme.RAIL_INK)
         )
         renderer = nav_renderer(key, icon_color)
-        icon_rect = QRectF(rect.center().x() - 10.5, rect.top() + 10, 21, 21)
+        show_label = item_h >= self.COMPACT_LABEL_MIN_H
+        if show_label:
+            content_h = 21.0 + 4.0 + 15.0
+            top = rect.top() + (item_h - content_h) / 2.0
+            icon_rect = QRectF(rect.center().x() - 10.5, top, 21, 21)
+            text_rect = QRectF(rect.left(), top + 25.0, rect.width(), 15)
+        else:
+            icon_rect = QRectF(
+                rect.center().x() - 10.5, rect.center().y() - 10.5, 21, 21
+            )
+            text_rect = None
         renderer.render(painter, icon_rect)
 
-        font = theme.ui_font(10, 600 if active else 400)
-        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.2)
-        painter.setFont(font)
-        painter.setPen(QColor(icon_color))
-        text_rect = QRectF(rect.left(), rect.top() + 35, rect.width(), 15)
-        painter.drawText(
-            text_rect,
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-            NAV_LABELS.get(key, key),
-        )
+        if text_rect is not None:
+            font = theme.ui_font(10, 600 if active else 400)
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.2)
+            painter.setFont(font)
+            painter.setPen(QColor(icon_color))
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                NAV_LABELS.get(key, key),
+            )
 
 
 # ------------------------------------------------------------------ 可调宽分隔条

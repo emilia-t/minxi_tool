@@ -2,6 +2,9 @@
 
 工作区用 QStackedWidget 切换各工具页；内容区与右侧终端坞之间是一条可拖动的
 分隔条（GripSplitter），宽度比例随窗口大小保持并把终端宽度记在配置里。
+顶栏与左侧图标轨固定，内容区 + 终端放在可滚动舞台（stage）里：
+界面放大后窗口始终贴合屏幕，舞台保持 1440 设计宽度不再压缩，放不下的部分由
+滚动条承接（200% 起图标轨自动压紧、250% 起隐藏标签，设置入口与主题开关始终可见）。
 左下角的主题开关在黑夜 / 白天两套样式间切换。
 """
 
@@ -15,9 +18,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QScrollArea,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -55,6 +60,11 @@ class MainWindow(QMainWindow):
     DOCK_MIN = 300
     DOCK_MAX = 680
     CONTENT_MIN = 560
+    # 100% 时「工作区 + 终端坞」的默认逻辑宽度（与 1440 窗口一致）；放大后舞台保持这个宽度，
+    # 不再压缩布局，而是由外层滚动条承接超出窗口的部分。
+    DESIGN_BODY_W = 1440 - IconRail.WIDTH
+    # 舞台（内容区 + 终端坞）完整排开的最小高度
+    BODY_MIN_H = 509
 
     def __init__(self) -> None:
         super().__init__()
@@ -152,13 +162,35 @@ class MainWindow(QMainWindow):
         self._dock_restored = False
         self.body_split.setSizes([1440 - IconRail.WIDTH - self._dock_width, self._dock_width])
 
-        # ---------------- 总装 ----------------
+        # ---------------- 固定顶栏 / 图标轨 + 可滚动的中间舞台 ----------------
+        self.stage = QWidget(self)
+        self.stage.setObjectName("stage")
+        self.stage.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        base_stage_w = self.CONTENT_MIN + self.DOCK_MIN + 7
+        self.stage.setMinimumSize(
+            self.DESIGN_BODY_W
+            if self._active_scale > config_mod.UI_SCALE_DEFAULT
+            else base_stage_w,
+            self.BODY_MIN_H,
+        )
+        stage_layout = QHBoxLayout(self.stage)
+        stage_layout.setContentsMargins(0, 0, 0, 0)
+        stage_layout.setSpacing(0)
+        stage_layout.addWidget(self.body_split)
+
+        self.stage_scroll = QScrollArea(self)
+        self.stage_scroll.setObjectName("stageScroll")
+        self.stage_scroll.setWidgetResizable(True)
+        self.stage_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.stage_scroll.setWidget(self.stage)
+        self.stage_scroll.viewport().setAutoFillBackground(False)
+
         body = QWidget(self)
         row = QHBoxLayout(body)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
         row.addWidget(self.rail, 0)
-        row.addWidget(self.body_split, 1)
+        row.addWidget(self.stage_scroll, 1)
 
         root = QWidget(self)
         column = QVBoxLayout(root)
@@ -192,8 +224,9 @@ class MainWindow(QMainWindow):
     def _initial_window_size(self) -> tuple[int, int, int, int]:
         """返回 (初始宽, 初始高, 最小宽, 最小高)。
 
-        默认 1440×900；屏幕可用区不够大或界面被放大时按可用区收紧，
-        免得窗口一开就超出屏幕（QScreen.availableGeometry 已经是除以缩放系数后的逻辑像素）。
+        默认 1440×900；屏幕可用区不够大或界面放大时按可用区收紧，保证整扇窗口
+        （包括左下角设置入口与主题开关）留在屏幕里（availableGeometry 已是逻辑像素）。
+        放不下的内容由舞台滚动条承接，因此 300% 时窗口也不必再撑到 960×560。
         """
         init_w, init_h, min_w, min_h = 1440, 900, 1160, 720
         screen = QApplication.primaryScreen()
@@ -202,9 +235,8 @@ class MainWindow(QMainWindow):
         avail = screen.availableGeometry()
         if avail.width() <= 0 or avail.height() <= 0:
             return init_w, init_h, min_w, min_h
-        # 960×560 是主界面布局能压到的下限（内容区最小 560 + 终端最小 300 + 图标轨 76 与最小行高）
-        fit_w = max(960, avail.width() - 32)
-        fit_h = max(560, avail.height() - 48)
+        fit_w = max(360, avail.width() - 24)
+        fit_h = max(260, avail.height() - 44)
         return (
             min(init_w, fit_w),
             min(init_h, fit_h),

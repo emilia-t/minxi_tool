@@ -584,6 +584,7 @@ def build_stylesheet() -> str:
 * {{ outline: none; }}
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget#page {{ background: {BG}; }}
+QWidget#stage {{ background: {BG}; }}
 QStackedWidget {{ background: {BG}; }}
 QWidget {{ selection-background-color: {SELECTION_BG}; selection-color: {SELECTION_TEXT}; }}
 
