@@ -390,7 +390,7 @@ class ThemeSwitch(QAbstractButton):
 
 
 class RailToggle(QAbstractButton):
-    """图标轨中部的展开 / 收起按钮：胶囊描边 + 旋转箭头 + 行动文案。
+    """图标轨顶部的展开 / 收起按钮：胶囊描边 + 旋转箭头 + 行动文案。
 
     收起时只显示箭头；展开过程中箭头随进度旋转 180°，宽度拉开后淡入文案。
     """
@@ -510,10 +510,10 @@ class IconRail(QWidget):
     """76px 图标轨：每个工具一个 60×58 的图标 + 短标签，选中项青绿竖条。
 
     最下方（左下角）固定放主题开关，不用进菜单就能切白天 / 黑夜。
-    中部的展开按钮把轨道从 76px 动画展开到 ``EXPANDED_WIDTH``（248px），
+    顶部的展开按钮把轨道从 76px 动画展开到 ``EXPANDED_WIDTH``（248px），
     展开后每项显示完整功能名称与一句简述；再点收起回到图标 + 简称。
     高度不足 ``NORMAL_MIN_H``（放大到 200% 以上、窗口被屏幕压矮时）会自动
-    压紧行距并隐藏文字标签，保证设置入口和主题开关仍露在窗口里。
+    压紧行距并隐藏文字标签与展开按钮，保证设置入口和主题开关仍露在窗口里。
     """
 
     chosen = Signal(str)
@@ -525,10 +525,12 @@ class IconRail(QWidget):
     ITEM_X = 8
     ITEM_GAP = 4
     TOP_PAD = 10
+    TOGGLE_TOP = 10
+    TOGGLE_GAP = 8
     BOTTOM_PAD = 68  # 12 底边距 + 46 开关 + 10 间隔
-    # 完整布局（工具图标 + 标签）至少需要这么高；再矮就压紧行高并隐藏文字标签，
-    # 保证左下角的设置入口和主题开关在任何缩放下都露在窗口里。
-    NORMAL_MIN_H = 508
+    # 完整布局（顶部展开按钮 + 工具图标 + 标签）至少需要这么高；再矮就压紧行高并
+    # 隐藏文字标签与展开按钮，保证左下角的设置入口和主题开关在任何缩放下都露在窗口里。
+    NORMAL_MIN_H = 546
     COMPACT_TOP = 6
     COMPACT_SWITCH_GAP = 4
     COMPACT_BOTTOM = 6
@@ -583,26 +585,13 @@ class IconRail(QWidget):
         return float(self.ITEM_W) + (full - float(self.ITEM_W)) * self._progress
 
     def _main_rect(self, index: int) -> QRectF:
-        y = self.TOP_PAD + index * (self.ITEM_H + self.ITEM_GAP)
+        y = self.TOP_PAD + RailToggle.HEIGHT + self.TOGGLE_GAP + index * (self.ITEM_H + self.ITEM_GAP)
         return QRectF(self.ITEM_X, y, self._item_w(), self.ITEM_H)
 
     def _bottom_rect(self, index: int) -> QRectF:
         count = len(self._bottom)
         y = self.height() - self.BOTTOM_PAD - (count - index) * (self.ITEM_H + self.ITEM_GAP) + self.ITEM_GAP
         return QRectF(self.ITEM_X, y, self._item_w(), self.ITEM_H)
-
-    def _gap_rect(self) -> QRectF:
-        """上部主要工具与底部系统入口（设置）之间的空白区，展开按钮就放在它的正中。"""
-        main_bottom = (
-            self.TOP_PAD + len(self._main) * (self.ITEM_H + self.ITEM_GAP) - self.ITEM_GAP
-            if self._main
-            else self.TOP_PAD
-        )
-        if self._bottom:
-            bottom_top = self._bottom_rect(0).top()
-        else:
-            bottom_top = self.height() - self.BOTTOM_PAD - self.theme_switch.height() - 8
-        return QRectF(0.0, float(main_bottom), float(self.WIDTH), max(0.0, bottom_top - main_bottom))
 
     def _entries(self):
         if self.height() >= self.NORMAL_MIN_H:
@@ -631,7 +620,7 @@ class IconRail(QWidget):
         return self.height() < self.NORMAL_MIN_H
 
     def _can_expand(self) -> bool:
-        return (not self._compact()) and self._gap_rect().height() >= RailToggle.HEIGHT + 8.0
+        return not self._compact()
 
     def _key_at(self, pos: QPointF) -> str | None:
         for key, rect in self._entries():
@@ -679,9 +668,8 @@ class IconRail(QWidget):
             self.height() - bottom - self.theme_switch.height(),
         )
 
-        gap = self._gap_rect()
         btn_h = RailToggle.HEIGHT
-        if not self._can_expand() and self._progress <= 0.001:
+        if self._compact():
             self.toggle.hide()
             return
         self.toggle.show()
@@ -690,8 +678,9 @@ class IconRail(QWidget):
             min(float(self.EXPANDED_WIDTH - 28), width - 28.0),
         )
         btn_w = round(btn_w)
-        btn_y = int(round(gap.center().y() - btn_h / 2.0))
-        self.toggle.setGeometry(int(round((width - btn_w) / 2.0)), btn_y, btn_w, btn_h)
+        self.toggle.setGeometry(
+            int(round((width - btn_w) / 2.0)), self.TOGGLE_TOP, btn_w, btn_h
+        )
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
