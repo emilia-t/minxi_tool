@@ -126,4 +126,11 @@ def build_mkv(
 
 
 def write_mkv(path, **kwargs) -> None:
-    path.write_bytes(build_mkv(**kwargs))
+    import os
+
+    path = os.fspath(path)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(build_mkv(**kwargs))

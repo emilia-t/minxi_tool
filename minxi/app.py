@@ -43,11 +43,23 @@ TOOLS: tuple[ToolSpec, ...] = (
         "多站搜索动漫 BT 种子：内置下载器直接下，也可交给比特彗星",
         ready=True,
     ),
+    ToolSpec(
+        "library",
+        "动漫管理",
+        "扫描番剧 / 剧场版根目录并构建索引，搜索资源、解析字幕与配套文件、补全 Bangumi 元数据",
+        ready=True,
+    ),
+    ToolSpec(
+        "warehouse",
+        "动漫仓库",
+        "以情报卡浏览已构建索引里的作品：封面、评分、集数 / 字幕 / 资源概况，按番剧 / 剧场版筛选",
+        ready=True,
+    ),
 )
 
 SYSTEM_TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec("presets", "预设管理", "查看与编辑工具预设"),
-    ToolSpec("settings", "设置", "在线 AI 服务、BT 下载器、默认目录、编码", ready=True),
+    ToolSpec("settings", "设置", "在线 AI 服务、BT 下载器、动漫管理根目录、默认目录、编码", ready=True),
 )
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import sys
 import time
 from pathlib import Path
@@ -19,6 +20,7 @@ from ..core import config as config_mod
 from ..core import airename
 from ..core import bt, btclient, btsearch, torrent as torrent_mod
 from ..core import cleanup
+from ..core import library as library_mod
 from ..core import execute, fs, journal as journal_mod, lang, llm, logfile, pipeline, split
 from ..core import subcheck
 from ..core import subsearch
@@ -286,6 +288,44 @@ def build_parser() -> argparse.ArgumentParser:
     add_anime.add_argument("--timeout", type=float, default=0.0, help="内置下载器无进展超时秒数")
     add_anime.add_argument("--yes", action="store_true", help="确认开始（不给则只预演）")
     add_anime.add_argument("--json", action="store_true", help="输出 JSON")
+
+    # ---------------------------------------------------------- 动漫管理
+
+    libr = sub.add_parser("library", help="动漫管理：只读扫描 / 构建索引 / 搜索 / 拉取 Bangumi 元数据")
+    lsub = libr.add_subparsers(dest="verb", metavar="<动作>")
+
+    scan_lib = lsub.add_parser("scan", help="只读扫描番剧 / 剧场版根目录，清点文件资产（不写盘）")
+    scan_lib.add_argument("--tv", default=None, help="临时覆盖设置里的番剧根目录")
+    scan_lib.add_argument("--movie", default=None, help="临时覆盖设置里的剧场版根目录")
+    scan_lib.add_argument("--json", action="store_true", help="输出 JSON")
+
+    build_lib = lsub.add_parser("build", help="构建索引 JSON（默认只预演，加 --yes 才写盘）")
+    build_lib.add_argument("--mode", choices=("local", "ai"), default="local", help="local 本地规则 / ai 请模型翻译标题并纠正资源类型")
+    build_lib.add_argument("--tv", default=None, help="临时覆盖设置里的番剧根目录")
+    build_lib.add_argument("--movie", default=None, help="临时覆盖设置里的剧场版根目录")
+    build_lib.add_argument("--yes", action="store_true", help="确认写入索引文件")
+    build_lib.add_argument("--json", action="store_true", help="输出 JSON")
+
+    meta_lib = lsub.add_parser("fetch-meta", help="从 Bangumi 拉取元数据（默认只补没有的，--all 全部重拉）")
+    meta_lib.add_argument("--all", dest="all_works", action="store_true", help="重新拉取已有元数据的作品（手动绑定的不覆盖）")
+    meta_lib.add_argument("--yes", action="store_true", help="确认请求网络并写入索引（不给只预演）")
+    meta_lib.add_argument("--json", action="store_true", help="输出 JSON")
+
+    bind_lib = lsub.add_parser("bind-meta", help="手动把某部作品绑定到指定的 Bangumi 条目")
+    bind_lib.add_argument("work", help="作品标题或作品 id")
+    bind_lib.add_argument("subject", type=int, help="Bangumi 条目 id")
+    bind_lib.add_argument("--yes", action="store_true", help="确认请求网络并写入索引")
+    bind_lib.add_argument("--json", action="store_true", help="输出 JSON")
+
+    unbind_lib = lsub.add_parser("unbind-meta", help="解除某部作品的元数据绑定")
+    unbind_lib.add_argument("work", help="作品标题或作品 id")
+    unbind_lib.add_argument("--yes", action="store_true", help="确认写入索引")
+    unbind_lib.add_argument("--json", action="store_true", help="输出 JSON")
+
+    search_lib = lsub.add_parser("search", help="在已构建的索引里搜索作品")
+    search_lib.add_argument("query", nargs="+", help="搜索关键词（作品名 / 原名 / 文件名 / 字幕组等）")
+    search_lib.add_argument("--category", choices=("all", "tv", "movie"), default="all", help="限定类别，默认全部")
+    search_lib.add_argument("--json", action="store_true", help="输出 JSON")
 
     return parser
 
@@ -1713,6 +1753,300 @@ def _cmd_anime_add(args: argparse.Namespace, out: OutFn) -> int:
     return EXIT_OK if ok else EXIT_FAILED
 
 
+
+# ------------------------------------------------------------------ 动漫管理
+
+
+def _library_roots(args: argparse.Namespace, cfg: config_mod.Config) -> tuple[str, str]:
+    tv = getattr(args, "tv", None)
+    movie = getattr(args, "movie", None)
+    return (
+        tv if tv is not None else cfg.library_tv_root,
+        movie if movie is not None else cfg.library_movie_root,
+    )
+
+
+def _library_compact_scan(scan_result: dict) -> dict:
+    stats = scan_result.get("summary", {})
+    return {
+        "scanned_at": scan_result.get("scanned_at", ""),
+        "roots": scan_result.get("roots", {}),
+        "summary": stats,
+        "problems": scan_result.get("problems", []),
+        "works": [
+            {
+                "id": work.get("id"),
+                "category": work.get("category"),
+                "title": work.get("title"),
+                "path": work.get("path"),
+                "files": len(work.get("files", [])),
+                "size": sum(int(item.get("size", 0)) for item in work.get("files", [])),
+                "empty_dirs": len(work.get("empty_dirs", [])),
+            }
+            for work in scan_result.get("works", [])
+        ],
+    }
+
+
+def _cmd_library_scan(args: argparse.Namespace, out: OutFn) -> int:
+    cfg = config_mod.Config.load()
+    tv, movie = _library_roots(args, cfg)
+    scan_result = library_mod.scan(tv, movie, log=lambda m: out(m, "info"))
+    if args.json:
+        output.emit_json(_library_compact_scan(scan_result), out)
+        return EXIT_OK if scan_result.get("works") else EXIT_FAILED
+
+    out(f"番剧根目录    {tv or '（未配置）'}", "info")
+    out(f"剧场版根目录  {movie or '（未配置）'}", "info")
+    out(library_mod.scan_summary(scan_result), "ok" if scan_result.get("works") else "warn")
+    for problem in scan_result.get("problems", []):
+        out(f"! {problem}", "warn")
+    ext_counts = (scan_result.get("summary") or {}).get("ext_counts", {})
+    if ext_counts:
+        out("", "info")
+        top = list(ext_counts.items())[:10]
+        output.table(("类型", "数量"), [(ext, str(count)) for ext, count in top], out)
+    out("", "info")
+    out("扫描只读，未写入任何文件；确认后运行：minxi library build --mode local --yes", "info")
+    return EXIT_OK if scan_result.get("works") else EXIT_FAILED
+
+
+def _library_llm_config(cfg: config_mod.Config) -> llm.LlmConfig:
+    return llm.LlmConfig(
+        base_url=cfg.llm_base_url,
+        model=cfg.llm_model,
+        api_key=llm.resolve_key(cfg.llm_api_key),
+        timeout=180,
+        max_items=cfg.llm_max_items,
+    )
+
+
+def _cmd_library_build(args: argparse.Namespace, out: OutFn) -> int:
+    cfg = config_mod.Config.load()
+    tv, movie = _library_roots(args, cfg)
+    index_path = library_mod.resolve_index_path(cfg.library_index_path)
+
+    llm_cfg = None
+    if args.mode == "ai":
+        llm_cfg = _library_llm_config(cfg)
+        if not llm_cfg.ready:
+            out("尚未配置 AI 服务，请先到「设置 → 在线 AI 服务」填写接口、模型与 API Key。", "error")
+            return EXIT_FAILED
+
+    scan_result = library_mod.scan(tv, movie, log=lambda m: out(m, "info"))
+    if not scan_result.get("works"):
+        for problem in scan_result.get("problems", []):
+            out(problem, "error")
+        out("没有可构建的作品，请检查番剧 / 剧场版根目录。", "error")
+        return EXIT_FAILED
+
+    if not args.yes:
+        if args.json:
+            output.emit_json(
+                {
+                    "dry_run": True,
+                    "mode": args.mode,
+                    "index_path": str(index_path),
+                    "scan": _library_compact_scan(scan_result),
+                },
+                out,
+            )
+            return EXIT_OK
+        out(f"预演：{library_mod.scan_summary(scan_result)}", "info")
+        out(f"将写入索引：{index_path}", "info")
+        out(f"确认构建运行：minxi library build --mode {args.mode} --yes", "warn")
+        return EXIT_OK
+
+    existing = library_mod.load_index(cfg.library_index_path)
+    library = library_mod.build(
+        scan_result,
+        mode=args.mode,
+        existing=existing,
+        llm_cfg=llm_cfg,
+        log=lambda m: out(m, "info"),
+    )
+    saved = library_mod.save_index(library, cfg.library_index_path)
+    stats = library_mod.library_stats(library)
+    summary = {
+        "path": str(saved),
+        "mode": args.mode,
+        "built_at": library.get("built_at", ""),
+        "stats": stats,
+        "warnings": library.get("warnings", []),
+    }
+    if args.json:
+        output.emit_json(summary, out)
+        return EXIT_OK
+    out(f"索引已写入：{saved}", "ok")
+    out(
+        f"构建方式：{'AI 构建' if args.mode == 'ai' else '本地构建'} · "
+        f"{stats.get('works', 0)} 部作品 · 正片 {stats.get('episodes', 0)} 集 · "
+        f"剧场版 {stats.get('movies', 0)} 部 · CD {stats.get('cd_albums', 0)} 张 · "
+        f"附属文件 {stats.get('accessories', 0)} 个",
+        "ok",
+    )
+    for warning in library.get("warnings", []):
+        out(f"! {warning}", "warn")
+    return EXIT_OK
+
+
+def _cmd_library_fetch_meta(args: argparse.Namespace, out: OutFn) -> int:
+    cfg = config_mod.Config.load()
+    index = library_mod.load_index(cfg.library_index_path)
+    if index is None:
+        out(f"索引不存在或无法读取：{library_mod.resolve_index_path(cfg.library_index_path)}", "error")
+        out("请先运行：minxi library build --mode local --yes", "info")
+        return EXIT_FAILED
+    works = index.get("works", [])
+    if not args.yes:
+        missing = sum(1 for w in works if not (isinstance(w.get("metadata"), dict) and w["metadata"].get("id")))
+        out(f"预演：共 {len(works)} 部作品，其中 {missing} 部还没有元数据。", "info")
+        out("确认联网拉取并写入索引：minxi library fetch-meta --yes", "warn")
+        return EXIT_OK
+    summary = library_mod.fetch_metadata(
+        index,
+        index_file=cfg.library_index_path,
+        only_missing=not args.all_works,
+        log=lambda m: out(m, "info"),
+    )
+    saved = library_mod.save_index(index, cfg.library_index_path)
+    summary["path"] = str(saved)
+    if args.json:
+        output.emit_json(summary, out)
+        return EXIT_OK if not summary.get("failed") else EXIT_FAILED
+    out(
+        f"元数据：匹配 {summary['matched']} · 跳过 {summary['skipped']} · "
+        f"未匹配 {len(summary['unmatched'])} · 失败 {len(summary['failed'])}",
+        "ok" if not summary["failed"] else "warn",
+    )
+    if summary["unmatched"]:
+        out("未匹配：" + "、".join(summary["unmatched"][:10]), "warn")
+    for failure in summary["failed"]:
+        out(f"  失败：{failure.get('title')}（{failure.get('error')}）", "warn")
+    out(f"索引已更新：{saved}", "ok")
+    return EXIT_OK if not summary.get("failed") else EXIT_FAILED
+
+
+def _resolve_library_work(index: dict, keyword: str) -> dict | None:
+    text = (keyword or "").strip()
+    for work in index.get("works", []):
+        if work.get("id") == text:
+            return work
+    for work in index.get("works", []):
+        if str(work.get("title", "")).casefold() == text.casefold():
+            return work
+    matches = library_mod.search_works(index, text)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _cmd_library_bind(args: argparse.Namespace, out: OutFn) -> int:
+    cfg = config_mod.Config.load()
+    index = library_mod.load_index(cfg.library_index_path)
+    if index is None:
+        out("索引不存在或无法读取，请先构建索引。", "error")
+        return EXIT_FAILED
+    work = _resolve_library_work(index, args.work)
+    if work is None:
+        out(f"找不到唯一的作品：{args.work}（可先用 library search 查 id）", "error")
+        return EXIT_FAILED
+    if not args.yes:
+        out(f"预演：把「{work.get('title')}」绑定到 Bangumi 条目 {args.subject}。加 --yes 才会请求网络并写入。", "info")
+        return EXIT_OK
+    try:
+        meta = library_mod.bind_metadata(
+            index, work["id"], args.subject, index_file=cfg.library_index_path
+        )
+    except library_mod.MetadataError as exc:
+        out(f"绑定失败：{exc}", "error")
+        return EXIT_FAILED
+    saved = library_mod.save_index(index, cfg.library_index_path)
+    if args.json:
+        output.emit_json({"work": work["id"], "metadata": meta, "path": str(saved)}, out)
+        return EXIT_OK
+    out(f"已绑定：{work.get('title')} → {meta.get('name_cn') or meta.get('name')}（#{meta.get('id')}）", "ok")
+    return EXIT_OK
+
+
+def _cmd_library_unbind(args: argparse.Namespace, out: OutFn) -> int:
+    cfg = config_mod.Config.load()
+    index = library_mod.load_index(cfg.library_index_path)
+    if index is None:
+        out("索引不存在或无法读取，请先构建索引。", "error")
+        return EXIT_FAILED
+    work = _resolve_library_work(index, args.work)
+    if work is None:
+        out(f"找不到唯一的作品：{args.work}", "error")
+        return EXIT_FAILED
+    if not args.yes:
+        out(f"预演：解除「{work.get('title')}」的元数据绑定。加 --yes 才会写入。", "info")
+        return EXIT_OK
+    library_mod.unbind_metadata(index, work["id"])
+    saved = library_mod.save_index(index, cfg.library_index_path)
+    if args.json:
+        output.emit_json({"work": work["id"], "metadata": None, "path": str(saved)}, out)
+        return EXIT_OK
+    out(f"已解绑：{work.get('title')}", "ok")
+    return EXIT_OK
+
+
+def _cmd_library_search(args: argparse.Namespace, out: OutFn) -> int:
+    cfg = config_mod.Config.load()
+    index = library_mod.load_index(cfg.library_index_path)
+    if index is None:
+        out(f"索引不存在或无法读取：{library_mod.resolve_index_path(cfg.library_index_path)}", "error")
+        out("请先运行：minxi library build --mode local --yes", "info")
+        return EXIT_FAILED
+    query = " ".join(args.query)
+    works = library_mod.search_works(index, query, category=args.category)
+    if args.json:
+        output.emit_json(
+            {
+                "query": query,
+                "count": len(works),
+                "works": [
+                    {
+                        "id": work.get("id"),
+                        "category": work.get("category"),
+                        "title": work.get("title"),
+                        "metadata": work.get("metadata"),
+                        "ai": work.get("ai"),
+                        "stats": work.get("stats"),
+                    }
+                    for work in works
+                ],
+            },
+            out,
+        )
+        return EXIT_OK
+    if not works:
+        out(f"没有找到匹配「{query}」的作品。", "warn")
+        return EXIT_OK
+    rows = []
+    for work in works:
+        meta = work.get("metadata") or {}
+        meta_text = (meta.get("name_cn") or meta.get("name") or "—") if isinstance(meta, dict) else "—"
+        stats = work.get("stats") or {}
+        bits = [
+            f"正片{stats.get('episode_count', 0)}",
+            f"剧场版{stats.get('movie_count', 0)}",
+            f"特典{stats.get('extra_video_count', 0)}",
+        ]
+        if stats.get("cd_album_count"):
+            bits.append(f"CD{stats.get('cd_album_count')}")
+        rows.append(
+            (
+                str(work.get("title", "")),
+                str(work.get("category_label", "")),
+                meta_text,
+                " ".join(bits),
+                library_mod.human_size(stats.get("total_size", 0)),
+            )
+        )
+    output.table(("作品", "类别", "元数据", "资源", "体积"), rows, out)
+    out(f"共 {len(works)} 部作品", "info")
+    return EXIT_OK
+
+
 def _cmd_journal(out: OutFn) -> int:
     journals = journal_mod.list_journals(20)
     if not journals:
@@ -1799,6 +2133,23 @@ def run(argv: list[str], out: OutFn | None = None) -> int:
         if verb == "grab":
             return _cmd_subcheck_grab(args, out)
         parser.parse_args(["subcheck", "--help"])
+        return EXIT_USAGE
+
+    if args.command == "library":
+        verb = getattr(args, "verb", None)
+        if verb == "scan":
+            return _cmd_library_scan(args, out)
+        if verb == "build":
+            return _cmd_library_build(args, out)
+        if verb == "fetch-meta":
+            return _cmd_library_fetch_meta(args, out)
+        if verb == "bind-meta":
+            return _cmd_library_bind(args, out)
+        if verb == "unbind-meta":
+            return _cmd_library_unbind(args, out)
+        if verb == "search":
+            return _cmd_library_search(args, out)
+        parser.parse_args(["library", "--help"])
         return EXIT_USAGE
 
     if args.command == "anime":

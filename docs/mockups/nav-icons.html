@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>导航图标重设计 · 动漫管理 × 动漫仓库</title>
+<style>
+:root, [data-theme="dark"] {
+  --bg: #0A0F15; --rail: #0C1219; --panel: #121A23; --panel-2: #0F161E; --line: #1F2C3A;
+  --card-line: #223141; --text: #E8F0F6; --text-2: #C3D2DF; --muted: #8597AA; --faint: #5F7285;
+  --ink: #7F93A7; --ink-hover: #B6C8D8; --hover-bg: rgba(255,255,255,.04);
+  --active-ink: #66E1C9; --active-bg: rgba(70,211,182,.11);
+  --teal: #46D3B6; --teal-ink: #06201C; --teal-soft: rgba(70,211,182,.14);
+  --amber: #F2B65A; --amber-soft: rgba(242,182,90,.14);
+  --shadow: 0 18px 46px rgba(0,0,0,.4);
+}
+[data-theme="light"] {
+  --bg: #EEF2F6; --rail: #F2F6F9; --panel: #FFFFFF; --panel-2: #F4F7FA; --line: #DCE5ED;
+  --card-line: #D6E0E9; --text: #14212E; --text-2: #33485A; --muted: #586C7E; --faint: #7A8B9B;
+  --ink: #5C7083; --ink-hover: #263A4C; --hover-bg: rgba(15,35,53,.045);
+  --active-ink: #0A7264; --active-bg: rgba(10,120,105,.10);
+  --teal: #0A7869; --teal-ink: #FFFFFF; --teal-soft: rgba(10,120,105,.10);
+  --amber: #9A5B06; --amber-soft: rgba(154,91,6,.10);
+  --shadow: 0 18px 46px rgba(20,40,60,.16);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: -apple-system, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  line-height: 1.55; transition: background .2s, color .2s;
+}
+.page { max-width: 1180px; margin: 0 auto; padding: 34px 28px 70px; }
+.hero { display: flex; gap: 24px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.eyebrow { font-size: 11px; letter-spacing: 1.6px; text-transform: uppercase; color: var(--teal); font-weight: 700; }
+.hero h1 { margin: 6px 0 8px; font-size: 27px; letter-spacing: -.2px; }
+.hero p { margin: 0; max-width: 720px; color: var(--muted); font-size: 13px; }
+.hero p b { color: var(--text-2); font-weight: 600; }
+.actions { display: flex; gap: 8px; align-items: center; }
+button.toggle {
+  height: 36px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--card-line);
+  background: var(--panel); color: var(--text); font: 600 12.5px inherit; cursor: pointer;
+}
+button.toggle:hover { border-color: var(--teal); }
+.nav {
+  position: sticky; top: 0; z-index: 5; margin: 22px -28px 0; padding: 10px 28px;
+  background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line); display: flex; gap: 8px; flex-wrap: wrap;
+}
+.nav a {
+  padding: 6px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+  color: var(--muted); text-decoration: none; border: 1px solid transparent;
+}
+.nav a:hover { color: var(--text); background: var(--panel); border-color: var(--card-line); }
+.basis {
+  margin-top: 22px; padding: 14px 18px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); font-size: 12.5px; color: var(--muted);
+}
+.basis b { color: var(--text); }
+.basis code {
+  font: 600 12px/1 ui-monospace, Consolas, monospace; color: var(--active-ink);
+  background: var(--teal-soft); padding: 2px 6px; border-radius: 5px;
+}
+.scheme { margin-top: 30px; padding-top: 26px; border-top: 1px solid var(--line); scroll-margin-top: 64px; }
+.scheme-head { display: flex; align-items: center; gap: 12px; }
+.letter {
+  width: 34px; height: 34px; border-radius: 10px; background: var(--teal); color: var(--teal-ink);
+  display: grid; place-items: center; font-weight: 800; font-size: 16px; flex: none;
+}
+.scheme-title h2 { margin: 0; font-size: 18px; }
+.scheme-title p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.score { margin-left: auto; color: var(--amber); font-size: 15px; letter-spacing: 1px; }
+.scheme-body { display: grid; grid-template-columns: minmax(0, 1.02fr) minmax(0, .98fr); gap: 22px; margin-top: 16px; }
+.visual {
+  background: var(--panel); border: 1px solid var(--card-line); border-radius: 16px;
+  padding: 18px 18px 20px; box-shadow: var(--shadow);
+}
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.tile {
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 13px;
+  padding: 16px 10px 12px; text-align: center;
+}
+.tile .big {
+  height: 92px; display: grid; place-items: center; color: var(--active-ink);
+  background: var(--active-bg); border-radius: 12px; margin-bottom: 10px;
+}
+.tile b { display: block; font-size: 14px; }
+.tile em { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.rails { display: flex; gap: 18px; margin-top: 18px; align-items: flex-start; }
+.rail-wrap { flex: 1; min-width: 0; }
+.cap { font-size: 11px; color: var(--muted); margin-bottom: 7px; }
+.rail {
+  width: 76px; background: var(--rail); border: 1px solid var(--line); border-radius: 11px;
+  padding: 8px 8px 10px; display: flex; flex-direction: column; gap: 4px;
+}
+.rail-item {
+  position: relative; height: 58px; border-radius: 8px; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 2px; color: var(--ink);
+}
+.rail-item:hover { color: var(--ink-hover); background: var(--hover-bg); }
+.rail-item.active { color: var(--active-ink); background: var(--active-bg); }
+.rail-item.active::before {
+  content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 3.4px; height: 30px; border-radius: 1.7px; background: var(--teal);
+}
+.rail-ico { height: 21px; display: grid; place-items: center; margin-top: -7px; }
+.rail-label { font-size: 10px; font-weight: 600; letter-spacing: .2px; line-height: 15px; }
+.rail-item:not(.active) .rail-label { font-weight: 400; }
+.notes { display: flex; flex-direction: column; gap: 12px; }
+.note {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+}
+.note p { margin: 7px 0 0; font-size: 12.5px; color: var(--text-2); }
+.chip {
+  display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
+}
+.chip.teal { color: var(--active-ink); background: var(--teal-soft); }
+.chip.amber { color: var(--amber); background: var(--amber-soft); }
+.spec { margin: 0; display: grid; gap: 7px; font-size: 12.5px; }
+.spec div { display: grid; grid-template-columns: 74px 1fr; gap: 10px; }
+.spec dt { color: var(--muted); }
+.spec dd { margin: 0; color: var(--text-2); }
+.mini-pair {
+  display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted);
+  padding-top: 2px;
+}
+.mini-pair .mono {
+  display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px;
+  background: var(--rail); border: 1px solid var(--line); color: var(--active-ink);
+}
+.mini-pair .mono:first-of-type { color: var(--ink); }
+.mini-pair .faint { color: var(--faint); margin-left: 2px; }
+.compare { margin-top: 36px; padding-top: 26px; border-top: 1px solid var(--line); }
+.compare h2 { margin: 0 0 12px; font-size: 18px; }
+.table {
+  background: var(--panel); border: 1px solid var(--card-line); border-radius: 14px; overflow: hidden;
+}
+.tr {
+  display: grid; grid-template-columns: 150px 52px 52px 1.05fr 1.5fr 92px; gap: 10px;
+  align-items: center; padding: 10px 16px; font-size: 12.5px; color: var(--text-2);
+  border-top: 1px solid var(--line);
+}
+.tr:first-child { border-top: none; }
+.tr.th { font-size: 11px; color: var(--muted); font-weight: 600; background: var(--panel-2); }
+.tr .nm { color: var(--text); font-weight: 600; }
+.tr .mono { display: grid; place-items: center; color: var(--text); }
+.tr .mono:last-of-type { color: var(--active-ink); }
+.tr .sc { color: var(--amber); letter-spacing: 1px; }
+.reco {
+  margin-top: 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;
+}
+.reco .card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px;
+}
+.reco h3 { margin: 0 0 6px; font-size: 13px; }
+.reco p { margin: 0; font-size: 12px; color: var(--muted); }
+.reco p b { color: var(--text-2); font-weight: 600; }
+footer { margin-top: 30px; color: var(--faint); font-size: 11.5px; }
+@media (max-width: 900px) {
+  .scheme-body { grid-template-columns: 1fr; }
+  .tr { grid-template-columns: 120px 40px 40px 1fr 1.3fr 76px; }
+  .reco { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="hero">
+    <div>
+      <div class="eyebrow">Navigation Icons · Redesign Proposals</div>
+      <h1>「动漫管理」×「动漫仓库」导航图标重设计</h1>
+      <p>四套成对方案。都遵守现有图标规范：<b>24×24 viewBox、1.7 描边、圆头圆角、单色跟随选中态</b>，由左侧竖轨（76px 收起 / 248px 展开）自动上色。下方每套都给出 <b>64px 放大</b> 与 <b>21px 实寸导航轨</b>，右上角可切夜航 / 白昼。</p>
+    </div>
+    <div class="actions">
+      <button class="toggle" id="themeBtn" type="button">切到白昼</button>
+    </div>
+  </header>
+
+  <nav class="nav"><a href="#s-A">A · 片单 · 卡叠</a><a href="#s-B">B · 镜检 · 卷盘</a><a href="#s-C">C · 索引树 · 档案柜</a><a href="#s-D">D · 场记 · 星卡</a></nav>
+
+  <div class="basis">
+    <b>为什么要换：</b>现在的「动漫管理」是三本书（偏图书馆 / 书架），「动漫仓库」是 2×2 通用四格（像应用菜单），两者都缺少「动漫」与「整理 / 收藏」的动作暗示，而且四格气泡在 21px 下四块几乎一样大，收起态辨识度弱。
+    新方案要求：① 管理 = 动作（扫描 / 构建 / 补全），仓库 = 集合（卡片 / 收藏）；② 两个剪影在 21px 下轮廓不同；③ 笔画间距 ≥ 1.4 格，避免糊成一团；④ 与现有 7 个图标（钢笔、星芒、分屏、监视器、垃圾桶、下载箭头、齿轮）不撞形。
+    <br><b>统一规格：</b><code>viewBox 0 0 24 24</code> · <code>stroke-width 1.7</code> · <code>round cap / join</code> · 未选中 <code>#7F93A7</code> / 选中 <code>#66E1C9</code>（夜航）· <code>#5C7083</code> / <code>#0A7264</code>（白昼）。
+  </div>
+
+  
+<section class="scheme" id="s-A">
+  <div class="scheme-head">
+    <span class="letter">A</span>
+    <div class="scheme-title">
+      <h2>片单 · 卡叠</h2>
+      <p>最直白 · 信息管理</p>
+    </div>
+    <span class="score" title="综合推荐度">★★★★★</span>
+  </div>
+  <div class="scheme-body">
+    <div class="visual">
+      <div class="pair">
+        <div class="tile">
+          <div class="big"><svg class="ico " width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.6H7.2A2.2 2.2 0 0 0 5 6.8v10.8a2.2 2.2 0 0 0 2.2 2.2h9.6a2.2 2.2 0 0 0 2.2-2.2V6.8a2.2 2.2 0 0 0-2.2-2.2H15"/><rect x="9" y="2.8" width="6" height="3.6" rx="1.2"/><path d="M8.8 12l1.9 1.9 3.5-3.8"/><path d="M8.8 16.9h6.4"/></svg></div>
+          <b>动漫管理</b>
+          <em>manage · 列表 / 扫描 / 元数据</em>
+        </div>
+        <div class="tile">
+          <div class="big"><svg class="ico " width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7.4V5.4A2.2 2.2 0 0 1 10.2 3.2h7.1a2.2 2.2 0 0 1 2.2 2.2v9.4a2.2 2.2 0 0 1-2.2 2.2h-3.2"/><rect x="3.5" y="6.6" width="11.4" height="14.2" rx="2.2"/><path d="M9.6 9.5l3 2-3 2z"/><path d="M6.3 16h5.8"/><path d="M6.3 18.4h3.3"/></svg></div>
+          <b>动漫仓库</b>
+          <em>warehouse · 卡片列表</em>
+        </div>
+      </div>
+      <div class="rails">
+        <div class="rail-wrap">
+          <div class="cap">实寸 21px · 选中「动漫管理」</div>
+          <div class="rail"><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></span><span class="rail-label">番剧下载</span></div><div class="rail-item active"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.6H7.2A2.2 2.2 0 0 0 5 6.8v10.8a2.2 2.2 0 0 0 2.2 2.2h9.6a2.2 2.2 0 0 0 2.2-2.2V6.8a2.2 2.2 0 0 0-2.2-2.2H15"/><rect x="9" y="2.8" width="6" height="3.6" rx="1.2"/><path d="M8.8 12l1.9 1.9 3.5-3.8"/><path d="M8.8 16.9h6.4"/></svg></span><span class="rail-label">动漫管理</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7.4V5.4A2.2 2.2 0 0 1 10.2 3.2h7.1a2.2 2.2 0 0 1 2.2 2.2v9.4a2.2 2.2 0 0 1-2.2 2.2h-3.2"/><rect x="3.5" y="6.6" width="11.4" height="14.2" rx="2.2"/><path d="M9.6 9.5l3 2-3 2z"/><path d="M6.3 16h5.8"/><path d="M6.3 18.4h3.3"/></svg></span><span class="rail-label">动漫仓库</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="rail-label">设置</span></div></div>
+        </div>
+        <div class="rail-wrap">
+          <div class="cap">实寸 21px · 选中「动漫仓库」</div>
+          <div class="rail"><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></span><span class="rail-label">番剧下载</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.6H7.2A2.2 2.2 0 0 0 5 6.8v10.8a2.2 2.2 0 0 0 2.2 2.2h9.6a2.2 2.2 0 0 0 2.2-2.2V6.8a2.2 2.2 0 0 0-2.2-2.2H15"/><rect x="9" y="2.8" width="6" height="3.6" rx="1.2"/><path d="M8.8 12l1.9 1.9 3.5-3.8"/><path d="M8.8 16.9h6.4"/></svg></span><span class="rail-label">动漫管理</span></div><div class="rail-item active"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7.4V5.4A2.2 2.2 0 0 1 10.2 3.2h7.1a2.2 2.2 0 0 1 2.2 2.2v9.4a2.2 2.2 0 0 1-2.2 2.2h-3.2"/><rect x="3.5" y="6.6" width="11.4" height="14.2" rx="2.2"/><path d="M9.6 9.5l3 2-3 2z"/><path d="M6.3 16h5.8"/><path d="M6.3 18.4h3.3"/></svg></span><span class="rail-label">动漫仓库</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="rail-label">设置</span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note">
+        <span class="chip teal">动漫管理</span>
+        <p>片单板：圆角清单板 + 顶部小夹，板内「对勾 + 一条余线」= 盘点、扫描、核对资源。对勾占 5×4 格，21 px 下仍是清楚的一笔。</p>
+      </div>
+      <div class="note">
+        <span class="chip amber">动漫仓库</span>
+        <p>卡叠：两张 5:7 海报卡错位叠放；后卡只画露出的上边、右边与底边一截（不用底色遮挡也能叠干净），前卡内是播放三角 + 两行片名线。</p>
+      </div>
+      <dl class="spec">
+        <div><dt>形态</dt><dd>主体：圆角板 / 圆角卡 · 直线为主 · 2 处小细节</dd></div>
+        <div><dt>21px 风险</dt><dd>低（轮廓和现有「字幕检查」的屏幕区分明显）</dd></div>
+        <div><dt>气质</dt><dd>直白、工具感；一眼知道哪个是整理、哪个是收藏</dd></div>
+      </dl>
+      <div class="mini-pair">
+        <span>单看剪影</span>
+        <span class="mono"><svg class="ico " width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.6H7.2A2.2 2.2 0 0 0 5 6.8v10.8a2.2 2.2 0 0 0 2.2 2.2h9.6a2.2 2.2 0 0 0 2.2-2.2V6.8a2.2 2.2 0 0 0-2.2-2.2H15"/><rect x="9" y="2.8" width="6" height="3.6" rx="1.2"/><path d="M8.8 12l1.9 1.9 3.5-3.8"/><path d="M8.8 16.9h6.4"/></svg></span>
+        <span class="mono"><svg class="ico " width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7.4V5.4A2.2 2.2 0 0 1 10.2 3.2h7.1a2.2 2.2 0 0 1 2.2 2.2v9.4a2.2 2.2 0 0 1-2.2 2.2h-3.2"/><rect x="3.5" y="6.6" width="11.4" height="14.2" rx="2.2"/><path d="M9.6 9.5l3 2-3 2z"/><path d="M6.3 16h5.8"/><path d="M6.3 18.4h3.3"/></svg></span>
+        <span class="faint">← 管理 / 仓库 →</span>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="scheme" id="s-B">
+  <div class="scheme-head">
+    <span class="letter">B</span>
+    <div class="scheme-title">
+      <h2>镜检 · 卷盘</h2>
+      <p>剪辑台 · 影音气质</p>
+    </div>
+    <span class="score" title="综合推荐度">★★★★</span>
+  </div>
+  <div class="scheme-body">
+    <div class="visual">
+      <div class="pair">
+        <div class="tile">
+          <div class="big"><svg class="ico " width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.9"/><path d="M15.6 15.6l4.9 4.9"/><path d="M7.8 10.7l2 2 3.6-3.9"/></svg></div>
+          <b>动漫管理</b>
+          <em>manage · 列表 / 扫描 / 元数据</em>
+        </div>
+        <div class="tile">
+          <div class="big"><svg class="ico " width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="7.5" r="1.65"/><circle cx="15.9" cy="14.2" r="1.65"/><circle cx="8.1" cy="14.2" r="1.65"/></svg></div>
+          <b>动漫仓库</b>
+          <em>warehouse · 卡片列表</em>
+        </div>
+      </div>
+      <div class="rails">
+        <div class="rail-wrap">
+          <div class="cap">实寸 21px · 选中「动漫管理」</div>
+          <div class="rail"><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></span><span class="rail-label">番剧下载</span></div><div class="rail-item active"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.9"/><path d="M15.6 15.6l4.9 4.9"/><path d="M7.8 10.7l2 2 3.6-3.9"/></svg></span><span class="rail-label">动漫管理</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="7.5" r="1.65"/><circle cx="15.9" cy="14.2" r="1.65"/><circle cx="8.1" cy="14.2" r="1.65"/></svg></span><span class="rail-label">动漫仓库</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="rail-label">设置</span></div></div>
+        </div>
+        <div class="rail-wrap">
+          <div class="cap">实寸 21px · 选中「动漫仓库」</div>
+          <div class="rail"><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></span><span class="rail-label">番剧下载</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.9"/><path d="M15.6 15.6l4.9 4.9"/><path d="M7.8 10.7l2 2 3.6-3.9"/></svg></span><span class="rail-label">动漫管理</span></div><div class="rail-item active"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="7.5" r="1.65"/><circle cx="15.9" cy="14.2" r="1.65"/><circle cx="8.1" cy="14.2" r="1.65"/></svg></span><span class="rail-label">动漫仓库</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="rail-label">设置</span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note">
+        <span class="chip teal">动漫管理</span>
+        <p>放大镜 + 镜片内对勾：查缺、审阅、补全元数据。手柄 45° 朝右下，圆环 r 6.9 留白充足，和齿轮、下载箭头的剪影完全错开。</p>
+      </div>
+      <div class="note">
+        <span class="chip amber">动漫仓库</span>
+        <p>胶片卷盘：外圈 r 8.6，中心轴孔 r 1.8，三枚片孔 r 1.65 按 120° 均布（片孔半径 4.5）。整条竖轨里唯一的圆形主体，扫一眼就能定位。</p>
+      </div>
+      <dl class="spec">
+        <div><dt>形态</dt><dd>主体：两个圆形 · 曲线为主 · 内部小孔 4 个</dd></div>
+        <div><dt>21px 风险</dt><dd>中（三枚片孔在 21 px 下靠得较近；已把孔距拉到 4.5、孔半径收到 1.65 留出空隙）</dd></div>
+        <div><dt>气质</dt><dd>审片室 / 剪辑台气质最强，影音属性高，但「放大镜」略偏搜索</dd></div>
+      </dl>
+      <div class="mini-pair">
+        <span>单看剪影</span>
+        <span class="mono"><svg class="ico " width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.9"/><path d="M15.6 15.6l4.9 4.9"/><path d="M7.8 10.7l2 2 3.6-3.9"/></svg></span>
+        <span class="mono"><svg class="ico " width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="7.5" r="1.65"/><circle cx="15.9" cy="14.2" r="1.65"/><circle cx="8.1" cy="14.2" r="1.65"/></svg></span>
+        <span class="faint">← 管理 / 仓库 →</span>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="scheme" id="s-C">
+  <div class="scheme-head">
+    <span class="letter">C</span>
+    <div class="scheme-title">
+      <h2>索引树 · 档案柜</h2>
+      <p>结构化 · 库房感</p>
+    </div>
+    <span class="score" title="综合推荐度">★★★★</span>
+  </div>
+  <div class="scheme-body">
+    <div class="visual">
+      <div class="pair">
+        <div class="tile">
+          <div class="big"><svg class="ico " width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.4" width="6" height="4.2" rx="1.2"/><rect x="3.2" y="15.9" width="6" height="4.2" rx="1.2"/><rect x="14.8" y="15.9" width="6" height="4.2" rx="1.2"/><path d="M12 7.6v3.2"/><path d="M6.2 15.9v-3.1a1.9 1.9 0 0 1 1.9-1.9h7.8a1.9 1.9 0 0 1 1.9 1.9v3.1"/></svg></div>
+          <b>动漫管理</b>
+          <em>manage · 列表 / 扫描 / 元数据</em>
+        </div>
+        <div class="tile">
+          <div class="big"><svg class="ico " width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.2" width="16" height="7.2" rx="2"/><rect x="4" y="13.4" width="16" height="7.2" rx="2"/><path d="M10.2 7.8h3.6"/><path d="M10.2 17h3.6"/></svg></div>
+          <b>动漫仓库</b>
+          <em>warehouse · 卡片列表</em>
+        </div>
+      </div>
+      <div class="rails">
+        <div class="rail-wrap">
+          <div class="cap">实寸 21px · 选中「动漫管理」</div>
+          <div class="rail"><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></span><span class="rail-label">番剧下载</span></div><div class="rail-item active"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.4" width="6" height="4.2" rx="1.2"/><rect x="3.2" y="15.9" width="6" height="4.2" rx="1.2"/><rect x="14.8" y="15.9" width="6" height="4.2" rx="1.2"/><path d="M12 7.6v3.2"/><path d="M6.2 15.9v-3.1a1.9 1.9 0 0 1 1.9-1.9h7.8a1.9 1.9 0 0 1 1.9 1.9v3.1"/></svg></span><span class="rail-label">动漫管理</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.2" width="16" height="7.2" rx="2"/><rect x="4" y="13.4" width="16" height="7.2" rx="2"/><path d="M10.2 7.8h3.6"/><path d="M10.2 17h3.6"/></svg></span><span class="rail-label">动漫仓库</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="rail-label">设置</span></div></div>
+        </div>
+        <div class="rail-wrap">
+          <div class="cap">实寸 21px · 选中「动漫仓库」</div>
+          <div class="rail"><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></span><span class="rail-label">番剧下载</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.4" width="6" height="4.2" rx="1.2"/><rect x="3.2" y="15.9" width="6" height="4.2" rx="1.2"/><rect x="14.8" y="15.9" width="6" height="4.2" rx="1.2"/><path d="M12 7.6v3.2"/><path d="M6.2 15.9v-3.1a1.9 1.9 0 0 1 1.9-1.9h7.8a1.9 1.9 0 0 1 1.9 1.9v3.1"/></svg></span><span class="rail-label">动漫管理</span></div><div class="rail-item active"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.2" width="16" height="7.2" rx="2"/><rect x="4" y="13.4" width="16" height="7.2" rx="2"/><path d="M10.2 7.8h3.6"/><path d="M10.2 17h3.6"/></svg></span><span class="rail-label">动漫仓库</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="rail-label">设置</span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note">
+        <span class="chip teal">动漫管理</span>
+        <p>一拖二索引树：上方根节点 6×4.2，下方左右两个子节点，圆角折线连接 = 扫描汇总、层级归属、分类索引。三个圆角矩形都是实心轮廓，没有细线穿插。</p>
+      </div>
+      <div class="note">
+        <span class="chip amber">动漫仓库</span>
+        <p>档案柜：上下两只 16×7.2 的圆角抽屉，各带一条 3.6 宽把手槽；横板结构 + 双层叠放 = 「装好的卡匣柜」。试过卡盒 / 开口盒版本，在 21 px 会被看成公文包，抽屉柜轮廓更干净。</p>
+      </div>
+      <dl class="spec">
+        <div><dt>形态</dt><dd>主体：三层小圆角矩形 · 横竖线为主 · 结构最规整</dd></div>
+        <div><dt>21px 风险</dt><dd>低（节点间距 ≥1.4 格，没有小于 1.4 的空隙）</dd></div>
+        <div><dt>气质</dt><dd>系统、秩序、库房台账；最像一组「管理体系」图标，动漫味偏弱</dd></div>
+      </dl>
+      <div class="mini-pair">
+        <span>单看剪影</span>
+        <span class="mono"><svg class="ico " width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.4" width="6" height="4.2" rx="1.2"/><rect x="3.2" y="15.9" width="6" height="4.2" rx="1.2"/><rect x="14.8" y="15.9" width="6" height="4.2" rx="1.2"/><path d="M12 7.6v3.2"/><path d="M6.2 15.9v-3.1a1.9 1.9 0 0 1 1.9-1.9h7.8a1.9 1.9 0 0 1 1.9 1.9v3.1"/></svg></span>
+        <span class="mono"><svg class="ico " width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.2" width="16" height="7.2" rx="2"/><rect x="4" y="13.4" width="16" height="7.2" rx="2"/><path d="M10.2 7.8h3.6"/><path d="M10.2 17h3.6"/></svg></span>
+        <span class="faint">← 管理 / 仓库 →</span>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="scheme" id="s-D">
+  <div class="scheme-head">
+    <span class="letter">D</span>
+    <div class="scheme-title">
+      <h2>场记 · 星卡</h2>
+      <p>ACG 内容感 · 最活泼</p>
+    </div>
+    <span class="score" title="综合推荐度">★★★★☆</span>
+  </div>
+  <div class="scheme-body">
+    <div class="visual">
+      <div class="pair">
+        <div class="tile">
+          <div class="big"><svg class="ico " width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="10.2" rx="2"/><path d="M5.1 6.9l14.9-3.1.8 3.3-14.9 3.1z"/><path d="M8.7 6.2l1 2.6M12.5 5.4l1 2.6M16.3 4.6l1 2.6"/><path d="M10.2 13.3l4 2.2-4 2.2z"/></svg></div>
+          <b>动漫管理</b>
+          <em>manage · 列表 / 扫描 / 元数据</em>
+        </div>
+        <div class="tile">
+          <div class="big"><svg class="ico " width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.6" y="3" width="14.8" height="18" rx="2.4"/><path d="M12.00 7.00 L12.91 9.35 L15.42 9.49 L13.47 11.08 L14.12 13.51 L12.00 12.15 L9.88 13.51 L10.53 11.08 L8.58 9.49 L11.09 9.35 Z"/><path d="M8.6 18.2h6.8"/></svg></div>
+          <b>动漫仓库</b>
+          <em>warehouse · 卡片列表</em>
+        </div>
+      </div>
+      <div class="rails">
+        <div class="rail-wrap">
+          <div class="cap">实寸 21px · 选中「动漫管理」</div>
+          <div class="rail"><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></span><span class="rail-label">番剧下载</span></div><div class="rail-item active"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="10.2" rx="2"/><path d="M5.1 6.9l14.9-3.1.8 3.3-14.9 3.1z"/><path d="M8.7 6.2l1 2.6M12.5 5.4l1 2.6M16.3 4.6l1 2.6"/><path d="M10.2 13.3l4 2.2-4 2.2z"/></svg></span><span class="rail-label">动漫管理</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.6" y="3" width="14.8" height="18" rx="2.4"/><path d="M12.00 7.00 L12.91 9.35 L15.42 9.49 L13.47 11.08 L14.12 13.51 L12.00 12.15 L9.88 13.51 L10.53 11.08 L8.58 9.49 L11.09 9.35 Z"/><path d="M8.6 18.2h6.8"/></svg></span><span class="rail-label">动漫仓库</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="rail-label">设置</span></div></div>
+        </div>
+        <div class="rail-wrap">
+          <div class="cap">实寸 21px · 选中「动漫仓库」</div>
+          <div class="rail"><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></svg></span><span class="rail-label">番剧下载</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="10.2" rx="2"/><path d="M5.1 6.9l14.9-3.1.8 3.3-14.9 3.1z"/><path d="M8.7 6.2l1 2.6M12.5 5.4l1 2.6M16.3 4.6l1 2.6"/><path d="M10.2 13.3l4 2.2-4 2.2z"/></svg></span><span class="rail-label">动漫管理</span></div><div class="rail-item active"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.6" y="3" width="14.8" height="18" rx="2.4"/><path d="M12.00 7.00 L12.91 9.35 L15.42 9.49 L13.47 11.08 L14.12 13.51 L12.00 12.15 L9.88 13.51 L10.53 11.08 L8.58 9.49 L11.09 9.35 Z"/><path d="M8.6 18.2h6.8"/></svg></span><span class="rail-label">动漫仓库</span></div><div class="rail-item"><span class="rail-ico"><svg class="ico " width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="rail-label">设置</span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="notes">
+      <div class="note">
+        <span class="chip teal">动漫管理</span>
+        <p>场记板：向左合拢的斜拍板（厚 3.3）+ 3 道拍纹 + 机身内播放三角。「打板开拍」指向番剧制作与工作台，是四套里动势最强的一个。</p>
+      </div>
+      <div class="note">
+        <span class="chip amber">动漫仓库</span>
+        <p>星卡：单张 5:7 圆角海报卡，中央描边五角星（外径 3.6 / 内径 1.55）+ 底部一条片名线，表达「收藏 / 精选」，和 A 的叠卡用三角区分。</p>
+      </div>
+      <dl class="spec">
+        <div><dt>形态</dt><dd>主体：斜向条 + 竖卡 · 斜线与直线混搭</dd></div>
+        <div><dt>21px 风险</dt><dd>中（拍纹三条在 21 px 会并成细齿；拍板可再加厚到 3.6 更稳）</dd></div>
+        <div><dt>气质</dt><dd>最有番剧 / 动画味，适合想让仓库更像「片库收藏」的偏好</dd></div>
+      </dl>
+      <div class="mini-pair">
+        <span>单看剪影</span>
+        <span class="mono"><svg class="ico " width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="10.2" rx="2"/><path d="M5.1 6.9l14.9-3.1.8 3.3-14.9 3.1z"/><path d="M8.7 6.2l1 2.6M12.5 5.4l1 2.6M16.3 4.6l1 2.6"/><path d="M10.2 13.3l4 2.2-4 2.2z"/></svg></span>
+        <span class="mono"><svg class="ico " width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.6" y="3" width="14.8" height="18" rx="2.4"/><path d="M12.00 7.00 L12.91 9.35 L15.42 9.49 L13.47 11.08 L14.12 13.51 L12.00 12.15 L9.88 13.51 L10.53 11.08 L8.58 9.49 L11.09 9.35 Z"/><path d="M8.6 18.2h6.8"/></svg></span>
+        <span class="faint">← 管理 / 仓库 →</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+  <section class="compare" id="compare">
+    <h2>四套方案对比</h2>
+    <div class="table">
+      <div class="tr th"><span>方案</span><span>管理</span><span>仓库</span><span>关键词</span><span>气质</span><span>推荐度</span></div>
+      <div class="tr"><span class="nm">A · 片单 · 卡叠</span><span class="mono sm"><svg class="ico " width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4.6H7.2A2.2 2.2 0 0 0 5 6.8v10.8a2.2 2.2 0 0 0 2.2 2.2h9.6a2.2 2.2 0 0 0 2.2-2.2V6.8a2.2 2.2 0 0 0-2.2-2.2H15"/><rect x="9" y="2.8" width="6" height="3.6" rx="1.2"/><path d="M8.8 12l1.9 1.9 3.5-3.8"/><path d="M8.8 16.9h6.4"/></svg></span><span class="mono sm"><svg class="ico " width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7.4V5.4A2.2 2.2 0 0 1 10.2 3.2h7.1a2.2 2.2 0 0 1 2.2 2.2v9.4a2.2 2.2 0 0 1-2.2 2.2h-3.2"/><rect x="3.5" y="6.6" width="11.4" height="14.2" rx="2.2"/><path d="M9.6 9.5l3 2-3 2z"/><path d="M6.3 16h5.8"/><path d="M6.3 18.4h3.3"/></svg></span><span>最直白 · 信息管理</span><span>直白、工具感</span><span class="sc">★★★★★</span></div><div class="tr"><span class="nm">B · 镜检 · 卷盘</span><span class="mono sm"><svg class="ico " width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.6" cy="10.6" r="6.9"/><path d="M15.6 15.6l4.9 4.9"/><path d="M7.8 10.7l2 2 3.6-3.9"/></svg></span><span class="mono sm"><svg class="ico " width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="7.5" r="1.65"/><circle cx="15.9" cy="14.2" r="1.65"/><circle cx="8.1" cy="14.2" r="1.65"/></svg></span><span>剪辑台 · 影音气质</span><span>审片室 / 剪辑台气质最强，影音属性高，但「放大镜」略偏搜索</span><span class="sc">★★★★</span></div><div class="tr"><span class="nm">C · 索引树 · 档案柜</span><span class="mono sm"><svg class="ico " width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3.4" width="6" height="4.2" rx="1.2"/><rect x="3.2" y="15.9" width="6" height="4.2" rx="1.2"/><rect x="14.8" y="15.9" width="6" height="4.2" rx="1.2"/><path d="M12 7.6v3.2"/><path d="M6.2 15.9v-3.1a1.9 1.9 0 0 1 1.9-1.9h7.8a1.9 1.9 0 0 1 1.9 1.9v3.1"/></svg></span><span class="mono sm"><svg class="ico " width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4.2" width="16" height="7.2" rx="2"/><rect x="4" y="13.4" width="16" height="7.2" rx="2"/><path d="M10.2 7.8h3.6"/><path d="M10.2 17h3.6"/></svg></span><span>结构化 · 库房感</span><span>系统、秩序、库房台账</span><span class="sc">★★★★</span></div><div class="tr"><span class="nm">D · 场记 · 星卡</span><span class="mono sm"><svg class="ico " width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="10.2" rx="2"/><path d="M5.1 6.9l14.9-3.1.8 3.3-14.9 3.1z"/><path d="M8.7 6.2l1 2.6M12.5 5.4l1 2.6M16.3 4.6l1 2.6"/><path d="M10.2 13.3l4 2.2-4 2.2z"/></svg></span><span class="mono sm"><svg class="ico " width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.6" y="3" width="14.8" height="18" rx="2.4"/><path d="M12.00 7.00 L12.91 9.35 L15.42 9.49 L13.47 11.08 L14.12 13.51 L12.00 12.15 L9.88 13.51 L10.53 11.08 L8.58 9.49 L11.09 9.35 Z"/><path d="M8.6 18.2h6.8"/></svg></span><span>ACG 内容感 · 最活泼</span><span>最有番剧 / 动画味，适合想让仓库更像「片库收藏」的偏好</span><span class="sc">★★★★☆</span></div>
+    </div>
+    <div class="reco">
+      <div class="card">
+        <h3>最稳妥：A · 片单 × 卡叠</h3>
+        <p>语义最直白，第一次打开也知道哪个是「整理构建」哪个是「卡片仓库」；<b>适合直接落地</b>，不需要适应期。</p>
+      </div>
+      <div class="card">
+        <h3>最有味道：D · 场记 × 星卡</h3>
+        <p>场记板 + 星标的 ACG 属性最强，竖轨更有个性；落地时可把拍板加厚到 3.6 保证 21px 清晰。<b>适合想强调“番剧收藏”</b>。</p>
+      </div>
+      <div class="card">
+        <h3>折中：A 管理 + D 仓库</h3>
+        <p>管理要实用（片单对勾），仓库要好看（星标卡）；两者一斜一正、一小一大，<b>剪影差距最大</b>。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>本页为设计预览，选定方案后才会写入 <code>minxi/gui/widgets.py</code> 的 NAV_ICON_BODIES。本内容由 AI 生成，请核实后使用。</footer>
+</div>
+<script>
+  const btn = document.getElementById('themeBtn');
+  btn.addEventListener('click', () => {
+    const root = document.documentElement;
+    const dark = root.getAttribute('data-theme') !== 'light';
+    root.setAttribute('data-theme', dark ? 'light' : 'dark');
+    btn.textContent = dark ? '切到夜航' : '切到白昼';
+  });
+</script>
+</body>
+</html>

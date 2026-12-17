@@ -151,6 +151,10 @@ class Config:
     bt_notify: bool = True
     # 运行日志输出目录；留空表示默认 %APPDATA%\minxi\logs
     log_dir: str = ""
+    # 动漫管理：番剧 / 剧场版根目录（只在设置页配置）与独立的索引 JSON 路径（留空用默认位置）
+    library_tv_root: str = ""
+    library_movie_root: str = ""
+    library_index_path: str = ""
 
     @classmethod
     def load(cls) -> "Config":

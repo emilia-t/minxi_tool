@@ -73,6 +73,21 @@ NAV_ICON_BODIES: dict[str, str] = {
         '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l.9 12.5h9.2L17.5 7M10 11v5M14 11v5"/>'
     ),
     "anime": '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/>',
+    # 动漫管理：A · 片单 · 卡叠（片单板 + 顶部夹 + 对勾 / 余线）
+    "library": (
+        '<path d="M9 4.6H7.2A2.2 2.2 0 0 0 5 6.8v10.8a2.2 2.2 0 0 0 2.2 2.2h9.6'
+        'a2.2 2.2 0 0 0 2.2-2.2V6.8a2.2 2.2 0 0 0-2.2-2.2H15"/>'
+        '<rect x="9" y="2.8" width="6" height="3.6" rx="1.2"/>'
+        '<path d="M8.8 12l1.9 1.9 3.5-3.8"/>'
+        '<path d="M8.8 16.9h6.4"/>'
+    ),
+    # 动漫仓库：D · 场记 · 星卡（5:7 海报卡 + 描边五角星 + 片名线）
+    "warehouse": (
+        '<rect x="4.6" y="3" width="14.8" height="18" rx="2.4"/>'
+        '<path d="M12 7L12.91 9.35L15.42 9.49L13.47 11.08L14.12 13.51'
+        'L12 12.15L9.88 13.51L10.53 11.08L8.58 9.49L11.09 9.35Z"/>'
+        '<path d="M8.6 18.2h6.8"/>'
+    ),
     # 齿轮（不用太阳光芒，免得和左下角主题开关的太阳图标混淆）
     "settings": (
         '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0'
@@ -94,6 +109,8 @@ NAV_LABELS: dict[str, str] = {
     "subcheck": "字幕检查",
     "cleanup": "文件清理",
     "anime": "番剧下载",
+    "library": "动漫管理",
+    "warehouse": "动漫仓库",
     "settings": "设置",
 }
 
@@ -532,11 +549,12 @@ class NoWheelSpinBox(QSpinBox):
 class IconRail(QWidget):
     """76px 图标轨：每个工具一个 60×58 的图标 + 短标签，选中项青绿竖条。
 
-    最下方（左下角）固定放主题开关，不用进菜单就能切白天 / 黑夜。
-    顶部的展开按钮把轨道从 76px 动画展开到 ``EXPANDED_WIDTH``（248px），
-    展开后每项显示完整功能名称与一句简述；再点收起回到图标 + 简称。
-    高度不足 ``NORMAL_MIN_H``（放大到 200% 以上、窗口被屏幕压矮时）会自动
-    压紧行距并隐藏文字标签与展开按钮，保证设置入口和主题开关仍露在窗口里。
+    最下方（左下角）固定放主题开关，设置等系统入口始终固定在底部、始终可点。
+    顶部展开按钮把轨道从 76px 动画展开到 ``EXPANDED_WIDTH``（248px），展开后每项
+    显示完整功能名称与一句简述；再点收起回到图标 + 简称。
+    主工具列表放在「展开按钮下方 ~ 底部设置按钮上方」的视口里：内容高度超过视口
+    （即菜单按钮高过设置区上沿）时不压扁、不重叠，而是在右侧显示竖向滚动条，
+    支持鼠标滚轮、拖动滑块和点击轨道滚动。
     """
 
     chosen = Signal(str)
@@ -551,14 +569,19 @@ class IconRail(QWidget):
     TOGGLE_TOP = 10
     TOGGLE_GAP = 8
     BOTTOM_PAD = 68  # 12 底边距 + 46 开关 + 10 间隔
-    # 完整布局（顶部展开按钮 + 工具图标 + 标签）至少需要这么高；再矮就压紧行高并
-    # 隐藏文字标签与展开按钮，保证左下角的设置入口和主题开关在任何缩放下都露在窗口里。
-    NORMAL_MIN_H = 546
+    NORMAL_GAP = 8  # 主工具视口与底部设置区之间的留白
     COMPACT_TOP = 6
-    COMPACT_SWITCH_GAP = 4
     COMPACT_BOTTOM = 6
     COMPACT_LABEL_MIN_H = 44.0
     EXPAND_MS = 220
+    # 主工具视口至少留出这么高才保留顶部展开按钮；再矮就先藏起展开按钮腾空间
+    MIN_TOGGLE_VIEW_H = 100.0
+    SCROLL_W = 4.0
+    SCROLL_RIGHT = 2.0
+    SCROLL_HIT_W = 8.0
+    SCROLL_MIN_THUMB = 26.0
+    SCROLL_STEP = 66.0  # 一格滚轮约滚动一项
+    SCROLL_MS = 150
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -587,6 +610,18 @@ class IconRail(QWidget):
             for spec in (*app_mod.TOOLS, *app_mod.SYSTEM_TOOLS)
         }
 
+        # 主工具区滚动：_scroll 当前像素偏移，_scroll_goal 目标（滚轮动画用）
+        self._scroll = 0.0
+        self._scroll_goal = 0.0
+        self._scroll_anim = QVariantAnimation(self)
+        self._scroll_anim.setDuration(self.SCROLL_MS)
+        self._scroll_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._scroll_anim.valueChanged.connect(self._apply_scroll)
+        self._hover_scroll = False
+        self._dragging_scroll = False
+        self._drag_offset = 0.0
+        self._drag_info: tuple[float, float, float] | None = None
+
         # 展开状态：_progress 0 = 收起（76px），1 = 展开（248px）
         self._expanded = False
         self._progress = 0.0
@@ -603,12 +638,63 @@ class IconRail(QWidget):
         self._layout_children()
 
     # ---- 坐标 ----
+    def _content_h(self) -> float:
+        count = len(self._main)
+        if count <= 0:
+            return 0.0
+        return float(count * self.ITEM_H + (count - 1) * self.ITEM_GAP)
+
+    def _bottom_top(self) -> float:
+        """底部系统区第一项（设置）的上沿。"""
+        count = len(self._bottom)
+        if count <= 0:
+            return float(self.height()) - self.BOTTOM_PAD + self.ITEM_GAP
+        return (
+            float(self.height())
+            - self.BOTTOM_PAD
+            - count * (self.ITEM_H + self.ITEM_GAP)
+            + self.ITEM_GAP
+        )
+
+    def _toggle_visible(self) -> bool:
+        top_with_toggle = self.TOP_PAD + RailToggle.HEIGHT + self.TOGGLE_GAP
+        return (self._bottom_top() - self.NORMAL_GAP - top_with_toggle) >= self.MIN_TOGGLE_VIEW_H
+
+    def _viewport_top(self) -> float:
+        if self._toggle_visible():
+            return float(self.TOP_PAD + RailToggle.HEIGHT + self.TOGGLE_GAP)
+        return float(self.COMPACT_TOP)
+
+    def _viewport_h(self) -> float:
+        limit = self._bottom_top() - self.NORMAL_GAP
+        return max(0.0, limit - self._viewport_top())
+
+    def _viewport_bottom(self) -> float:
+        return self._viewport_top() + self._viewport_h()
+
+    def _max_scroll(self) -> float:
+        return max(0.0, self._content_h() - self._viewport_h())
+
+    def _has_scrollbar(self) -> bool:
+        return self._max_scroll() > 0.5
+
+    def _normal_min_h(self) -> float:
+        """主工具刚好放满视口、无需滚动条的最小高度（含展开按钮与底部设置）。"""
+        top_h = self.TOP_PAD + RailToggle.HEIGHT + self.TOGGLE_GAP
+        bottom_h = (
+            self.BOTTOM_PAD
+            + len(self._bottom) * (self.ITEM_H + self.ITEM_GAP)
+            - self.ITEM_GAP
+        )
+        return float(top_h + self._content_h() + self.NORMAL_GAP + bottom_h)
+
     def _item_w(self) -> float:
-        full = max(float(self.ITEM_W), float(self.width()) - 2.0 * self.ITEM_X)
+        reserve = (self.SCROLL_RIGHT + self.SCROLL_W + 4.0) if self._has_scrollbar() else 0.0
+        full = max(float(self.ITEM_W), float(self.width()) - 2.0 * self.ITEM_X - reserve)
         return float(self.ITEM_W) + (full - float(self.ITEM_W)) * self._progress
 
     def _main_rect(self, index: int) -> QRectF:
-        y = self.TOP_PAD + RailToggle.HEIGHT + self.TOGGLE_GAP + index * (self.ITEM_H + self.ITEM_GAP)
+        y = self._viewport_top() + index * (self.ITEM_H + self.ITEM_GAP) - self._scroll
         return QRectF(self.ITEM_X, y, self._item_w(), self.ITEM_H)
 
     def _bottom_rect(self, index: int) -> QRectF:
@@ -617,39 +703,107 @@ class IconRail(QWidget):
         return QRectF(self.ITEM_X, y, self._item_w(), self.ITEM_H)
 
     def _entries(self):
-        if self.height() >= self.NORMAL_MIN_H:
-            for index, item in enumerate(self._main):
-                yield item[0], self._main_rect(index)
-            for index, item in enumerate(self._bottom):
-                yield item[0], self._bottom_rect(index)
-            return
-        # 压紧模式：所有工具等距排到主题开关上方，不分成「上部主要 / 底部系统」两段
-        items = [*self._main, *self._bottom]
-        if not items:
-            return
-        height = float(self.height())
-        switch_top = height - self.COMPACT_BOTTOM - self.theme_switch.height()
-        top = float(self.COMPACT_TOP)
-        area = max(1.0, switch_top - self.COMPACT_SWITCH_GAP - top)
-        slot = area / len(items)
-        item_h = max(24.0, min(float(self.ITEM_H), slot - 2.0))
-        for index, (key, _name) in enumerate(items):
-            center_y = top + (index + 0.5) * slot
-            yield key, QRectF(
-                float(self.ITEM_X), center_y - item_h / 2.0, float(self.ITEM_W), item_h
-            )
+        for index, (key, _name) in enumerate(self._main):
+            yield key, self._main_rect(index)
+        for index, (key, _name) in enumerate(self._bottom):
+            yield key, self._bottom_rect(index)
 
     def _compact(self) -> bool:
-        return self.height() < self.NORMAL_MIN_H
+        return not self._toggle_visible()
 
     def _can_expand(self) -> bool:
-        return not self._compact()
+        return self._toggle_visible()
 
     def _key_at(self, pos: QPointF) -> str | None:
-        for key, rect in self._entries():
-            if rect.contains(pos):
+        for index, (key, _name) in enumerate(self._bottom):
+            if self._bottom_rect(index).contains(pos):
+                return key
+        top = self._viewport_top()
+        if not (top <= pos.y() < top + self._viewport_h()):
+            return None
+        for index, (key, _name) in enumerate(self._main):
+            if self._main_rect(index).contains(pos):
                 return key
         return None
+
+    # ---- 滚动条 ----
+    def _scrollbar_track(self) -> QRectF | None:
+        if not self._has_scrollbar():
+            return None
+        x = float(self.width()) - self.SCROLL_RIGHT - self.SCROLL_W
+        return QRectF(x, self._viewport_top(), self.SCROLL_W, self._viewport_h())
+
+    def _scrollbar_thumb(self) -> QRectF | None:
+        view_h = self._viewport_h()
+        content = self._content_h()
+        if view_h <= 0.0 or content <= view_h + 0.5:
+            return None
+        thumb_h = max(self.SCROLL_MIN_THUMB, min(view_h, view_h * view_h / content))
+        max_s = content - view_h
+        ratio = self._scroll / max_s if max_s > 0 else 0.0
+        top = self._viewport_top() + ratio * (view_h - thumb_h)
+        x = float(self.width()) - self.SCROLL_RIGHT - self.SCROLL_W
+        return QRectF(x, top, self.SCROLL_W, thumb_h)
+
+    def _in_scroll_zone(self, pos: QPointF) -> bool:
+        if not self._has_scrollbar():
+            return False
+        return (
+            pos.x() >= float(self.width()) - self.SCROLL_HIT_W
+            and self._viewport_top() <= pos.y() <= self._viewport_bottom()
+        )
+
+    def scroll_value(self) -> float:
+        return self._scroll
+
+    def scroll_bar_rect(self) -> QRectF | None:
+        """当前滑块矩形（供自检 / 自动化使用）。"""
+        return self._scrollbar_thumb()
+
+    def _apply_scroll(self, value) -> None:
+        new = max(0.0, min(self._max_scroll(), float(value)))
+        if abs(new - self._scroll) > 1e-4:
+            self._scroll = new
+            self.update()
+
+    def _scroll_to(self, value: float, *, animate: bool = True) -> None:
+        target = max(0.0, min(self._max_scroll(), float(value)))
+        self._scroll_goal = target
+        self._scroll_anim.stop()
+        if not animate or abs(self._scroll - target) < 0.5 or not self.isVisible():
+            self._apply_scroll(target)
+            return
+        self._scroll_anim.setStartValue(float(self._scroll))
+        self._scroll_anim.setEndValue(target)
+        self._scroll_anim.start()
+
+    def _ensure_visible(self, key: str) -> None:
+        view_h = self._viewport_h()
+        if view_h <= 0.0 or not self._has_scrollbar():
+            return
+        for index, (k, _name) in enumerate(self._main):
+            if k != key:
+                continue
+            top = float(index * (self.ITEM_H + self.ITEM_GAP))
+            bottom = top + self.ITEM_H
+            if top < self._scroll:
+                self._scroll_to(top, animate=False)
+            elif bottom > self._scroll + view_h:
+                self._scroll_to(bottom - view_h, animate=False)
+            return
+
+    def _drag_to(self, y: float) -> None:
+        if not self._dragging_scroll or self._drag_info is None:
+            return
+        view_h, content, thumb_h = self._drag_info
+        usable = view_h - thumb_h
+        if usable <= 1e-6:
+            return
+        top = self._viewport_top()
+        thumb_top = max(top, min(top + usable, y - self._drag_offset))
+        ratio = (thumb_top - top) / usable
+        self._scroll_goal = ratio * (content - view_h)
+        self._apply_scroll(self._scroll_goal)
 
     # ---- 展开 / 收起 ----
     def is_expanded(self) -> bool:
@@ -685,14 +839,28 @@ class IconRail(QWidget):
     # ---- 布局 ----
     def _layout_children(self) -> None:
         width = float(self.width())
-        bottom = self.COMPACT_BOTTOM if self._compact() else 12
         self.theme_switch.move(
             int(round((width - self.theme_switch.width()) / 2.0)),
-            self.height() - bottom - self.theme_switch.height(),
+            self.height() - 12 - self.theme_switch.height(),
         )
 
+        max_s = self._max_scroll()
+        if max_s <= 0.0:
+            if self._scroll != 0.0 or self._scroll_goal != 0.0:
+                self._scroll_anim.stop()
+                self._scroll = 0.0
+                self._scroll_goal = 0.0
+            self._hover_scroll = False
+            self._dragging_scroll = False
+            self._drag_info = None
+        else:
+            if self._scroll > max_s:
+                self._scroll = max_s
+            if self._scroll_goal > max_s:
+                self._scroll_goal = max_s
+
         btn_h = RailToggle.HEIGHT
-        if self._compact():
+        if not self._toggle_visible():
             self.toggle.hide()
             return
         self.toggle.show()
@@ -708,7 +876,7 @@ class IconRail(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
         if (self._expanded or self._progress > 0.0) and not self._can_expand():
-            # 窗口被压矮 / 进入紧凑模式：立即收起，保证设置入口和主题开关不被挡住
+            # 窗口被压得太矮、连展开按钮都放不下：立即收起
             self._exp_anim.stop()
             self._expanded = False
             self._progress = 0.0
@@ -726,8 +894,11 @@ class IconRail(QWidget):
 
     # ---- 交互 ----
     def select_key(self, key: str) -> None:
-        if key != self._active:
+        changed = key != self._active
+        if changed:
             self._active = key
+        self._ensure_visible(key)
+        if changed:
             self.update()
 
     def current_key(self) -> str:
@@ -735,7 +906,22 @@ class IconRail(QWidget):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         if event.button() == Qt.MouseButton.LeftButton:
-            key = self._key_at(event.position())
+            pos = event.position()
+            thumb = self._scrollbar_thumb()
+            if thumb is not None and self._in_scroll_zone(pos):
+                self._scroll_anim.stop()
+                self._dragging_scroll = True
+                self._hover = None
+                self._hover_scroll = True
+                self.setToolTip("")
+                view_h = self._viewport_h()
+                thumb_h = thumb.height()
+                self._drag_offset = pos.y() - thumb.top() if thumb.contains(pos) else thumb_h / 2.0
+                self._drag_info = (view_h, self._content_h(), thumb_h)
+                self._drag_to(pos.y())
+                self.update()
+                return
+            key = self._key_at(pos)
             if key:
                 self._active = key
                 self.update()
@@ -744,22 +930,63 @@ class IconRail(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        key = self._key_at(event.position())
+        pos = event.position()
+        if self._dragging_scroll:
+            self._drag_to(pos.y())
+            return
+        over_scroll = self._in_scroll_zone(pos) and self._scrollbar_thumb() is not None
+        key = None if over_scroll else self._key_at(pos)
+        changed = False
+        if over_scroll != self._hover_scroll:
+            self._hover_scroll = over_scroll
+            changed = True
         if key != self._hover:
             self._hover = key
+            self.setToolTip(self._tips.get(key, "") if key else "")
+            changed = True
+        if changed:
+            self.update()
+        if over_scroll:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        else:
             self.setCursor(
                 Qt.CursorShape.PointingHandCursor if key else Qt.CursorShape.ArrowCursor
             )
-            self.setToolTip(self._tips.get(key, "") if key else "")
-            self.update()
         super().mouseMoveEvent(event)
 
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging_scroll:
+            self._dragging_scroll = False
+            self._drag_info = None
+            self.update()
+            return
+        super().mouseReleaseEvent(event)
+
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        if self._hover is not None:
+        if self._hover is not None or self._hover_scroll:
             self._hover = None
+            self._hover_scroll = False
             self.setToolTip("")
+            if not self._dragging_scroll:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
             self.update()
         super().leaveEvent(event)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if not self._has_scrollbar():
+            event.ignore()
+            return
+        pixel = event.pixelDelta().y()
+        angle = event.angleDelta().y()
+        if pixel:
+            delta = -float(pixel)
+        elif angle:
+            delta = -(angle / 120.0) * self.SCROLL_STEP
+        else:
+            event.ignore()
+            return
+        self._scroll_to(self._scroll_goal + delta, animate=True)
+        event.accept()
 
     # ---- 绘制 ----
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
@@ -769,9 +996,37 @@ class IconRail(QWidget):
         painter.setPen(QPen(QColor(theme.LINE), 1))
         painter.drawLine(self.width() - 1, 0, self.width() - 1, self.height())
 
-        for key, rect in self._entries():
-            self._paint_item(painter, key, rect)
+        top = self._viewport_top()
+        view_h = self._viewport_h()
+        if view_h > 0.0 and self._main:
+            painter.save()
+            painter.setClipRect(QRectF(0.0, top, float(self.width()), view_h))
+            for index, (key, _name) in enumerate(self._main):
+                self._paint_item(painter, key, self._main_rect(index))
+            painter.restore()
+
+        for index, (key, _name) in enumerate(self._bottom):
+            self._paint_item(painter, key, self._bottom_rect(index))
+
+        self._paint_scrollbar(painter)
         painter.end()
+
+    def _paint_scrollbar(self, painter: QPainter) -> None:
+        track = self._scrollbar_track()
+        thumb = self._scrollbar_thumb()
+        if track is None or thumb is None:
+            return
+        base = QColor(theme.RAIL_INK)
+        track_color = QColor(base)
+        track_color.setAlpha(30)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(track_color)
+        painter.drawRoundedRect(track, 2.0, 2.0)
+
+        thumb_color = QColor(base)
+        thumb_color.setAlpha(210 if (self._dragging_scroll or self._hover_scroll) else 130)
+        painter.setBrush(thumb_color)
+        painter.drawRoundedRect(thumb, 2.0, 2.0)
 
     def _paint_item(self, painter: QPainter, key: str, rect: QRectF) -> None:
         t = self._progress if not self._compact() else 0.0
@@ -810,7 +1065,10 @@ class IconRail(QWidget):
         cx_exp = rect.left() + 10.0 + 10.5
         cx = cx_short + (cx_exp - cx_short) * t
         cy = cy_short + (rect.center().y() - cy_short) * t
-        renderer.render(painter, QRectF(cx - 10.5, cy - 10.5, 21, 21))
+        icon_sz = 21.0 if show_short else max(12.0, min(21.0, item_h - 2.0))
+        renderer.render(
+            painter, QRectF(cx - icon_sz / 2.0, cy - icon_sz / 2.0, icon_sz, icon_sz)
+        )
 
         # 短标签（收起态）：展开时较快淡出
         if show_short:

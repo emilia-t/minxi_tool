@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 
 from ..core import btclient
 from ..core import config as config_mod
+from ..core import library as library_mod
 from ..core import llm, logfile
 from . import theme
 from .console import ConsoleWidget
@@ -297,6 +298,74 @@ class SettingsView(QWidget):
         self.restart_hint.hide()
         layout.addWidget(self.restart_hint)
 
+        # ---------------------------------------------------------- 动漫管理
+        layout.addWidget(_rule(body))
+        layout.addWidget(_section("动漫管理", body))
+        layout.addWidget(
+            _hint(
+                "「动漫管理」页使用的番剧 / 剧场版根目录与索引文件位置，只在这里配置。\n"
+                "扫描是只读的；构建索引与拉取元数据会写入独立的 JSON 文件（不存进 config.json）。",
+                body,
+            )
+        )
+
+        self.lib_tv_edit = QLineEdit(body)
+        self.lib_tv_edit.setPlaceholderText("例如 E:\\anime\\B番剧")
+        self.lib_tv_edit.setText(cfg.library_tv_root)
+        self.lib_tv_edit.setClearButtonEnabled(True)
+        lib_tv_browse = QPushButton("浏览…", body)
+        lib_tv_browse.clicked.connect(
+            lambda _checked=False: self._pick_library_dir(self.lib_tv_edit, "选择番剧根目录")
+        )
+        lib_tv_row = QHBoxLayout()
+        lib_tv_row.setSpacing(6)
+        lib_tv_row.addWidget(self.lib_tv_edit, 1)
+        lib_tv_row.addWidget(lib_tv_browse)
+
+        self.lib_movie_edit = QLineEdit(body)
+        self.lib_movie_edit.setPlaceholderText("例如 E:\\anime\\A剧场版")
+        self.lib_movie_edit.setText(cfg.library_movie_root)
+        self.lib_movie_edit.setClearButtonEnabled(True)
+        lib_movie_browse = QPushButton("浏览…", body)
+        lib_movie_browse.clicked.connect(
+            lambda _checked=False: self._pick_library_dir(self.lib_movie_edit, "选择剧场版根目录")
+        )
+        lib_movie_row = QHBoxLayout()
+        lib_movie_row.setSpacing(6)
+        lib_movie_row.addWidget(self.lib_movie_edit, 1)
+        lib_movie_row.addWidget(lib_movie_browse)
+
+        self.lib_index_edit = QLineEdit(body)
+        self.lib_index_edit.setPlaceholderText(str(library_mod.default_index_path()))
+        self.lib_index_edit.setText(cfg.library_index_path)
+        self.lib_index_edit.setClearButtonEnabled(True)
+        lib_index_browse = QPushButton("浏览…", body)
+        lib_index_browse.setToolTip("选择索引 JSON 的存放位置（默认放在程序数据目录）")
+        lib_index_browse.clicked.connect(self._pick_library_index)
+        lib_index_row = QHBoxLayout()
+        lib_index_row.setSpacing(6)
+        lib_index_row.addWidget(self.lib_index_edit, 1)
+        lib_index_row.addWidget(lib_index_browse)
+
+        lib_grid = QGridLayout()
+        lib_grid.setHorizontalSpacing(10)
+        lib_grid.setVerticalSpacing(8)
+        lib_grid.addWidget(QLabel("番剧根目录", body), 0, 0)
+        lib_grid.addLayout(lib_tv_row, 0, 1)
+        lib_grid.addWidget(QLabel("剧场版根目录", body), 1, 0)
+        lib_grid.addLayout(lib_movie_row, 1, 1)
+        lib_grid.addWidget(QLabel("索引文件位置", body), 2, 0)
+        lib_grid.addLayout(lib_index_row, 2, 1)
+        lib_grid.setColumnStretch(1, 1)
+        layout.addLayout(lib_grid)
+        layout.addWidget(
+            _hint(
+                f"索引文件留空则写到默认位置：{library_mod.default_index_path()}；"
+                "封面图片缓存在索引文件同一目录下的 covers 文件夹。",
+                body,
+            )
+        )
+
         # ---------------------------------------------------------- BT 下载器
         layout.addWidget(_rule(body))
         layout.addWidget(_section("动漫番剧下载 / BT 下载器", body))
@@ -469,6 +538,59 @@ class SettingsView(QWidget):
 
     # ------------------------------------------------------------------ 状态
 
+    def has_unsaved_changes(self) -> bool:
+        """当前表单相对已保存配置是否有改动（离开设置页时用来决定是否自动保存）。"""
+        cfg = self.cfg
+        if self.base_edit.text().strip() != (cfg.llm_base_url or "").strip():
+            return True
+        if self.model_edit.text().strip() != (cfg.llm_model or "").strip():
+            return True
+        if self.key_edit.text().strip() != (cfg.llm_api_key or "").strip():
+            return True
+        if self.max_items.value() != max(5, min(300, int(cfg.llm_max_items or 60))):
+            return True
+        if btclient.normalize_engine(self.engine_combo.currentData()) != btclient.normalize_engine(
+            cfg.anime_engine
+        ):
+            return True
+        if self.bitcomet_edit.text().strip() != (cfg.bitcomet_dir or "").strip():
+            return True
+        if self.anime_dir_edit.text().strip() != (cfg.anime_save_dir or "").strip():
+            return True
+        if self.bt_port.value() != max(1024, min(65535, int(cfg.bt_port or 6881))):
+            return True
+        if self.bt_max_peers.value() != max(5, min(200, int(cfg.bt_max_peers or 50))):
+            return True
+        if self.bt_retries.value() != max(
+            0, min(10, int(getattr(cfg, "bt_max_retries", 2)))
+        ):
+            return True
+        if self.bt_retry_delay.value() != max(
+            1, min(600, int(getattr(cfg, "bt_retry_delay", 5) or 5))
+        ):
+            return True
+        if bool(self.bt_notify.isChecked()) != bool(getattr(cfg, "bt_notify", True)):
+            return True
+        if self.log_edit.text().strip() != (cfg.log_dir or "").strip():
+            return True
+        if self.lib_tv_edit.text().strip() != (cfg.library_tv_root or "").strip():
+            return True
+        if self.lib_movie_edit.text().strip() != (cfg.library_movie_root or "").strip():
+            return True
+        if self.lib_index_edit.text().strip() != (cfg.library_index_path or "").strip():
+            return True
+        if self.cfg_edit.text().strip() != str(config_mod.config_path()):
+            return True
+        if self._selected_scale() != config_mod.normalize_ui_scale(cfg.ui_scale):
+            return True
+        return False
+
+    def autosave_on_leave(self) -> bool:
+        """离开设置页时调用：有改动就自动保存，返回是否真的写入了配置。"""
+        if not self.has_unsaved_changes():
+            return False
+        return self._save(auto=True)
+
     def reload(self) -> None:
         """从配置重新读一遍，避免设置页与别处改动的值不一致。"""
         self.base_edit.setText(self.cfg.llm_base_url)
@@ -477,6 +599,9 @@ class SettingsView(QWidget):
         self.max_items.setValue(max(5, min(300, self.cfg.llm_max_items)))
 
         self.log_edit.setText(self.cfg.log_dir)
+        self.lib_tv_edit.setText(self.cfg.library_tv_root)
+        self.lib_movie_edit.setText(self.cfg.library_movie_root)
+        self.lib_index_edit.setText(self.cfg.library_index_path)
         self._refresh_path_note()
 
         self.engine_combo.blockSignals(True)
@@ -718,6 +843,31 @@ class SettingsView(QWidget):
             self.bitcomet_edit.setText(chosen)
             self._check_bitcomet()
 
+    def _pick_library_dir(self, edit: QLineEdit, title: str) -> None:
+        start = edit.text().strip() or str(Path.home())
+        chosen = QFileDialog.getExistingDirectory(self, title, start)
+        if chosen:
+            edit.setText(chosen)
+
+    def _pick_library_index(self) -> None:
+        current = self.lib_index_edit.text().strip() or str(library_mod.default_index_path())
+        chosen, _filter = QFileDialog.getSaveFileName(
+            self, "选择索引文件位置", current, "索引文件 (*.json)"
+        )
+        if chosen:
+            self.lib_index_edit.setText(Path(chosen).as_posix())
+
+    def _resolve_library_dir(self, raw: str, label: str) -> tuple[str, str]:
+        text = raw.strip().strip('"').strip("'")
+        if not text:
+            return "", ""
+        path = Path(os.path.expandvars(os.path.expanduser(text)))
+        if not path.is_absolute():
+            return "", f"{label}要填绝对路径，例如 E:\\anime。"
+        if not path.is_dir():
+            return "", f"{label}不存在：{path}"
+        return str(path), ""
+
     def _pick_anime_dir(self) -> None:
         start = self.anime_dir_edit.text().strip() or str(btclient.default_download_dir())
         chosen = QFileDialog.getExistingDirectory(self, "选择动漫下载保存目录", start)
@@ -779,60 +929,87 @@ class SettingsView(QWidget):
             max_items=self.max_items.value(),
         )
 
+    def _fail(self, message: str, auto: bool) -> bool:
+        if auto:
+            text = f"设置未自动保存：{message}"
+            self._set_status(text, "error")
+            self.console.write(text, "warn")
+        else:
+            self._set_status(message, "error")
+        return False
+
     def save(self) -> None:
+        self._save(auto=False)
+
+    def _save(self, *, auto: bool) -> bool:
         llm_cfg = self._collect()
         if llm_cfg is None:
-            return
+            return self._fail(self.status.text(), auto)
 
         engine = btclient.normalize_engine(self.engine_combo.currentData())
         bitcomet_dir = self.bitcomet_edit.text().strip()
         if engine == btclient.ENGINE_BITCOMET:
             probe = btclient.probe_bitcomet(bitcomet_dir)
             if not probe.ok:
-                self._set_status(
-                    f"比特彗星不可用：{probe.message}。请改对目录，或把下载方式换成内置下载器。",
-                    "error",
-                )
                 self._set_bt_status(probe.text(), "error")
-                return
+                return self._fail(
+                    f"比特彗星不可用：{probe.message}。请改对目录，或把下载方式换成内置下载器。",
+                    auto,
+                )
         anime_dir_value = ""
         anime_dir_raw = self.anime_dir_edit.text().strip()
         if anime_dir_raw:
             expanded = btclient.resolve_save_dir(anime_dir_raw)
             if not expanded.is_absolute():
-                self._set_status(
-                    "下载保存目录要填绝对路径，例如 D:\\Anime，或留空使用默认目录。", "error"
+                return self._fail(
+                    "下载保存目录要填绝对路径，例如 D:\\Anime，或留空使用默认目录。", auto
                 )
-                return
             try:
                 expanded.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
-                self._set_status(f"下载保存目录不可用：{exc}", "error")
-                return
+                return self._fail(f"下载保存目录不可用：{exc}", auto)
             anime_dir_value = (
                 anime_dir_raw if expanded != btclient.default_download_dir() else ""
             )
 
         log_value, _log_dir, problem = self._resolve_log_dir()
         if problem:
-            self._set_status(problem, "error")
-            return
+            return self._fail(problem, auto)
 
         target_raw = self.cfg_edit.text().strip()
         target, problem = config_mod.normalize_target(target_raw)
+        skip_relocate = False
+        if auto and (problem or target != config_mod.config_path()):
+            # 自动保存不擅自迁移配置文件位置（需要用户明确确认），其余字段照常保存
+            target = config_mod.config_path()
+            problem = ""
+            skip_relocate = True
         if problem:
-            self._set_status(problem, "error")
-            return
+            return self._fail(problem, auto)
+
+        tv_root, problem = self._resolve_library_dir(self.lib_tv_edit.text(), "番剧根目录")
+        if problem:
+            return self._fail(problem, auto)
+        movie_root, problem = self._resolve_library_dir(self.lib_movie_edit.text(), "剧场版根目录")
+        if problem:
+            return self._fail(problem, auto)
+        index_value, problem = library_mod.normalize_index_setting(self.lib_index_edit.text())
+        if problem:
+            return self._fail(problem, auto)
+        if index_value:
+            try:
+                Path(index_value).parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                return self._fail(f"索引文件目录不可用：{exc}", auto)
 
         moving = target != config_mod.config_path()
         if moving:
             note = ""
             source, _ = config_mod.config_source()
             if source == "env":
-                self._set_status(
-                    f"当前路径由环境变量 {config_mod.ENV_CONFIG} 指定，界面无法修改。", "error"
+                return self._fail(
+                    f"当前路径由环境变量 {config_mod.ENV_CONFIG} 指定，界面无法修改。", auto
                 )
-                return
             if config_mod.default_config_path().is_file() and source == "default":
                 note = "\n\n注意：原配置文件会保留在原处，不会自动删除。"
             answer = QMessageBox.question(
@@ -845,7 +1022,7 @@ class SettingsView(QWidget):
                 QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
-                return
+                return False
 
         # 先更新内存里的值，再落盘——迁移时写出去的必须是完整配置
         self.cfg.llm_base_url = self.base_edit.text().strip()
@@ -862,13 +1039,15 @@ class SettingsView(QWidget):
         self.cfg.bt_max_retries = self.bt_retries.value()
         self.cfg.bt_retry_delay = self.bt_retry_delay.value()
         self.cfg.bt_notify = self.bt_notify.isChecked()
+        self.cfg.library_tv_root = tv_root
+        self.cfg.library_movie_root = movie_root
+        self.cfg.library_index_path = index_value
 
         if moving:
             ok, message, old_path = config_mod.relocate(target, self.cfg)
             if not ok:
-                self._set_status(f"更改配置文件位置失败：{message}", "error")
                 self.console.write(f"配置文件迁移失败：{message}", "error")
-                return
+                return self._fail(f"更改配置文件位置失败：{message}", auto)
             self._pending_restart = True
             kept = "（原文件已保留）" if old_path.exists() else ""
             self.restart_hint.setText(
@@ -889,14 +1068,29 @@ class SettingsView(QWidget):
             try:
                 self.cfg.save()
             except OSError as exc:
-                self._set_status(f"保存失败：{exc}", "error")
-                self.console.write(f"设置保存失败：{exc}", "error")
-                return
+                if not auto:
+                    self.console.write(f"设置保存失败：{exc}", "error")
+                return self._fail(f"保存失败：{exc}", auto)
 
         # 日志目录即时换过去，不必重启
         logfile.set_dir(log_value)
         self._refresh_path_note()
         self.reload()
+
+        if auto:
+            if skip_relocate:
+                self._set_status(
+                    "其余设置已自动保存；配置文件位置改动未自动保存，请回到设置页手动确认。",
+                    "warn",
+                )
+                self.console.write("设置已自动保存（离开设置页）", "ok")
+                self.console.write(
+                    "配置文件位置改动未自动保存，请回到设置页手动保存。", "warn"
+                )
+            else:
+                self._set_status("已自动保存。", "ok")
+                self.console.write("设置已自动保存（离开设置页）", "ok")
+            return True
 
         tip = "现在可以回「字幕文件批量重命名」点 AI 匹配了。" if not moving else "重启后所有环节都从新配置读取。"
         self._set_status(f"已保存。{tip}", "ok")
@@ -905,6 +1099,7 @@ class SettingsView(QWidget):
                 f"设置已保存：在线 AI 服务，日志目录 {logfile.log_dir()}",
                 "ok",
             )
+        return True
 
     def test(self) -> None:
         cfg = self._collect()

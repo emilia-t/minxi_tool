@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Signal
 class Task(QObject):
     finished = Signal(object)
     failed = Signal(str)
+    progress = Signal(object)
 
     def __init__(self, fn: Callable[[], object]) -> None:
         super().__init__()
@@ -30,3 +31,7 @@ class Task(QObject):
             self.failed.emit(f"{type(exc).__name__}: {exc}")
             return
         self.finished.emit(value)
+
+    def report(self, message: str) -> None:
+        """后台线程里调用：把进度文字发回界面线程。"""
+        self.progress.emit(message)

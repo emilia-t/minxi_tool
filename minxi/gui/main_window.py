@@ -38,6 +38,9 @@ from .ainame_view import AiRenameView
 from .anime_view import AnimeView
 from .cleanup_view import CleanupView
 from .console import ConsoleWidget
+from .library_cards import WarehouseView
+from .library_detail import WorkDetailPanel
+from .library_view import LibraryView
 from .rename_view import RenameView
 from .settings_view import SettingsView
 from .split_view import SplitView
@@ -52,6 +55,8 @@ TOOL_CRUMBS: dict[str, tuple[str, str]] = {
     "subcheck": ("04", "MKV剧集字幕检查"),
     "cleanup": ("05", "文件批量删除"),
     "anime": ("06", "动漫番剧搜索下载"),
+    "library": ("07", "动漫管理"),
+    "warehouse": ("08", "动漫仓库"),
     "settings": ("", "设置"),
 }
 
@@ -94,6 +99,10 @@ class MainWindow(QMainWindow):
         self.cleanup_view = CleanupView(self.console, self.cfg, self)
         self.anime_view = AnimeView(self.console, self.cfg, self)
         self.anime_view.settings_requested.connect(self._open_settings)
+        self.library_view = LibraryView(self.console, self.cfg, self)
+        self.library_view.settings_requested.connect(self._open_settings)
+        self.warehouse_view = WarehouseView(self.console, self.cfg, self)
+        self.warehouse_view.open_in_library.connect(self._open_library_work)
         self.settings_view = SettingsView(
             self.cfg, self.console, self, active_scale=self._active_scale
         )
@@ -107,6 +116,8 @@ class MainWindow(QMainWindow):
             self.subcheck_view,
             self.cleanup_view,
             self.anime_view,
+            self.library_view,
+            self.warehouse_view,
             self.settings_view,
         )
         for page in self._views:
@@ -145,6 +156,14 @@ class MainWindow(QMainWindow):
         dock_layout.setSpacing(0)
         dock_layout.addWidget(self._build_dock_head())
         dock_layout.addWidget(self.dock_split, 1)
+
+        # 动漫仓库的作品详情抽屉：与终端坞同尺寸覆盖其上，选中卡片时从右滑入
+        self.detail_panel = WorkDetailPanel(self.dock)
+        self.warehouse_view.work_selected.connect(self._on_warehouse_work_selected)
+        self.warehouse_view.metadata_changed.connect(self._on_warehouse_metadata_changed)
+        self.detail_panel.open_dir_requested.connect(self.warehouse_view.open_path)
+        self.detail_panel.edit_meta_requested.connect(self.warehouse_view.edit_metadata)
+        self.detail_panel.open_in_library_requested.connect(self._open_library_work)
 
         # ---------------- 内容区 + 终端坞：可拖动调宽 ----------------
         self.body_split = GripSplitter(Qt.Orientation.Horizontal, self)
@@ -342,6 +361,9 @@ class MainWindow(QMainWindow):
         self.body_split.refresh_theme()
         self.console.refresh_theme()
         self.run_panel.refresh_theme()
+        panel = getattr(self, "detail_panel", None)
+        if panel is not None:
+            panel.refresh_theme()
         for view in self._views:
             refresh = getattr(view, "refresh_theme", None)
             if callable(refresh):
@@ -359,13 +381,26 @@ class MainWindow(QMainWindow):
             "subcheck": self.subcheck_view,
             "cleanup": self.cleanup_view,
             "anime": self.anime_view,
+            "library": self.library_view,
+            "warehouse": self.warehouse_view,
             "settings": self.settings_view,
         }
         page = pages.get(key)
         if page is None:
             return
+        # 离开设置页时若有未保存的改动，先自动保存再切换
+        if key != "settings" and self.stack.currentWidget() is self.settings_view:
+            self.settings_view.autosave_on_leave()
+        # 切页时立即收起作品详情抽屉（不播动效）；回到仓库页后单击卡片可再次滑入
+        panel = getattr(self, "detail_panel", None)
+        if panel is not None:
+            panel.snap_hide()
         if key == "anime":
             self.anime_view.refresh_settings()
+        elif key == "library":
+            self.library_view.refresh_settings()
+        elif key == "warehouse":
+            self.warehouse_view.refresh_settings()
         elif key == "settings":
             self.settings_view.reload()
         self.stack.setCurrentWidget(page)
@@ -384,6 +419,29 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         self._on_tool("settings")
+
+    def _open_library_work(self, work_id: str) -> None:
+        """动漫仓库双击 / 右键「查看资源明细」→ 切到动漫管理页并选中该作品。"""
+        self._on_tool("library")
+        self.library_view.focus_work(work_id)
+
+    def _on_warehouse_work_selected(self, work_id: str) -> None:
+        work = self.warehouse_view.work(work_id)
+        if work is None:
+            return
+        self.detail_panel.present(
+            work, self.warehouse_view.index_path(), self.warehouse_view.library()
+        )
+
+    def _on_warehouse_metadata_changed(self, work_id: str) -> None:
+        if not self.detail_panel.is_showing() or self.detail_panel.work_id != work_id:
+            return
+        work = self.warehouse_view.work(work_id)
+        if work is None:
+            return
+        self.detail_panel.present(
+            work, self.warehouse_view.index_path(), self.warehouse_view.library()
+        )
 
     # ------------------------------------------------------------------ 命令
 
@@ -410,6 +468,9 @@ class MainWindow(QMainWindow):
             self.console.write(f"[退出码 {code}]", "warn")
 
     def closeEvent(self, event):  # noqa: N802 - Qt 命名
+        # 停留在设置页直接关窗时，也把未保存的改动自动保存
+        if self.stack.currentWidget() is self.settings_view:
+            self.settings_view.autosave_on_leave()
         sizes = self.dock_split.sizes()
         if sizes:
             self.cfg.console_height = max(80, sizes[0])
