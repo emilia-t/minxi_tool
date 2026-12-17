@@ -88,6 +88,11 @@ NAV_ICON_BODIES: dict[str, str] = {
         'L12 12.15L9.88 13.51L10.53 11.08L8.58 9.49L11.09 9.35Z"/>'
         '<path d="M8.6 18.2h6.8"/>'
     ),
+    # 视频播放器：圆角屏幕 + 播放三角
+    "player": (
+        '<rect x="3" y="5" width="18" height="14" rx="3"/>'
+        '<path d="M10 8.8v6.4l5.2-3.2Z"/>'
+    ),
     # 齿轮（不用太阳光芒，免得和左下角主题开关的太阳图标混淆）
     "settings": (
         '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0'
@@ -111,6 +116,7 @@ NAV_LABELS: dict[str, str] = {
     "anime": "番剧下载",
     "library": "动漫管理",
     "warehouse": "动漫仓库",
+    "player": "播放器",
     "settings": "设置",
 }
 

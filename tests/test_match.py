@@ -78,6 +78,39 @@ class TestParse(unittest.TestCase):
         self.assertEqual(result.pairs, [])
         self.assertEqual(len(result.unmatched), 2)
 
+    def test_movie_subtitle_pairs_with_single_movie_video(self) -> None:
+        """剧场版没有集号：同类型无集号视频只有一个时直接配对。"""
+        video = Path("[Group] Movie [1080P].mp4")
+        sub = Path("[Group] Movie [简繁].ass")
+        result = match.match([sub], [video])
+        self.assertEqual(len(result.pairs), 1, result.unmatched)
+        self.assertEqual(result.pairs[0].target, video.with_name("[Group] Movie [1080P].ass"))
+        self.assertIn("无集号", result.pairs[0].reason)
+
+    def test_episode_less_movies_are_paired_by_title(self) -> None:
+        """同一系列有多部剧场版时，按文件名里的标题挑对应的那一部。"""
+        v1 = Path("[空之境界][俯瞰风景][1080P].mp4")
+        v2 = Path("[空之境界][矛盾螺旋][1080P].mp4")
+        s1 = Path("[空之境界][矛盾螺旋][简繁].ass")
+        s2 = Path("[空之境界][俯瞰风景][简繁].ass")
+        result = match.match([s1, s2], [v1, v2])
+        pairs = {p.sub.path.name: p.video.path.name for p in result.pairs}
+        self.assertEqual(
+            pairs,
+            {
+                "[空之境界][矛盾螺旋][简繁].ass": "[空之境界][矛盾螺旋][1080P].mp4",
+                "[空之境界][俯瞰风景][简繁].ass": "[空之境界][俯瞰风景][1080P].mp4",
+            },
+        )
+
+    def test_episode_less_subtitle_does_not_pair_with_numbered_episode(self) -> None:
+        result = match.match(
+            [Path("[Group] Show 特别篇.ass")],
+            [Path("[Group] Show [01][1080p].mkv")],
+        )
+        self.assertEqual(result.pairs, [])
+        self.assertIn("无法从文件名识别集号", result.unmatched[0][1])
+
 
 class TestMatch(unittest.TestCase):
     def setUp(self) -> None:

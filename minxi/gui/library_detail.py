@@ -621,6 +621,140 @@ def _episode_sort_key(res: dict) -> tuple:
     return (season_n, _num(res.get("episode")), str(res.get("rel") or ""))
 
 
+# ------------------------------------------------------------------ 季度切换
+
+
+class _SeasonSwitcher(QFrame):
+    """多季番剧的分季切换条：胶囊标题 + 可换行的季度按钮。"""
+
+    season_requested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("detailSeasons")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._caption = QLabel("季度", self)
+        self._caption.setObjectName("detailSeasonCaption")
+        self._caption.setFont(theme.ui_font(10.5, 600))
+        self._buttons: list[QPushButton] = []
+        self._works: list[dict] = []
+        self._selected = ""
+        self.hide()
+
+    def set_works(self, works: list[dict], selected_id: str) -> None:
+        for button in self._buttons:
+            button.hide()
+            button.setParent(None)
+            button.deleteLater()
+        self._buttons = []
+        self._works = [work for work in works if isinstance(work, dict)]
+        self._selected = str(selected_id or "")
+        if len(self._works) < 2:
+            self.hide()
+            return
+        self._caption.setFont(theme.ui_font(10.5, 600))
+        for work in self._works:
+            work_id = str(work.get("id") or "")
+            label = str(work.get("season_label") or "").strip() or str(
+                work.get("title") or ""
+            )
+            button = QPushButton(label, self)
+            button.setObjectName("detailSeasonBtn")
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setChecked(work_id == self._selected)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            stats = work.get("stats") if isinstance(work.get("stats"), dict) else {}
+            title = display_title(work)
+            tip = f"{title}"
+            unit = unit_text(stats)
+            if unit and unit != "—":
+                tip += f"\n{unit}"
+            tip += "\n点击切换到这一季 / 这一部"
+            button.setToolTip(tip)
+            button.clicked.connect(
+                lambda _checked=False, target=work_id: self._on_clicked(target)
+            )
+            button.show()
+            self._buttons.append(button)
+        self.show()
+        self._relayout(force=True)
+
+    def refresh_theme(self) -> None:
+        self._caption.setFont(theme.ui_font(10.5, 600))
+        for button in self._buttons:
+            button.style().unpolish(button)
+            button.style().polish(button)
+        self._relayout(force=True)
+        self.update()
+
+    def _on_clicked(self, work_id: str) -> None:
+        if work_id and work_id != self._selected:
+            self._selected = work_id
+            self.season_requested.emit(work_id)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._relayout()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        QTimer.singleShot(0, self._relayout)
+
+    def _relayout(self, force: bool = False) -> None:
+        if not self._buttons:
+            return
+        width = float(self.width())
+        if width <= 0:
+            parent = self.parentWidget()
+            width = float(parent.width()) if parent is not None else 260.0
+            if width <= 0:
+                width = 260.0
+        margin_x = 9.0
+        margin_top = 7.0
+        margin_bottom = 7.0
+        btn_h = 28.0
+        gap = 6.0
+        row_gap = 6.0
+        gap_cap = 9.0
+        caption_text = self._caption.text()
+        caption_metrics = QFontMetrics(self._caption.font())
+        cap_w = float(caption_metrics.horizontalAdvance(caption_text))
+        cap_h = float(caption_metrics.height())
+        x0 = margin_x + cap_w + gap_cap
+        max_x = max(x0 + 44.0, width - margin_x)
+        btn_font = theme.ui_font(11.5, 600)
+        btn_metrics = QFontMetrics(btn_font)
+        x = x0
+        y = margin_top
+        row = 0
+        self._caption.setGeometry(
+            int(round(margin_x)),
+            int(round(margin_top + (btn_h - cap_h) / 2.0)),
+            int(round(cap_w)) + 2,
+            int(round(cap_h)),
+        )
+        for button in self._buttons:
+            text = button.text()
+            button_w = max(54.0, float(btn_metrics.horizontalAdvance(text)) + 26.0)
+            button_w = min(button_w, 168.0)
+            if x > x0 and x + button_w > max_x:
+                row += 1
+                x = x0
+                y = margin_top + row * (btn_h + row_gap)
+            if x + button_w > max_x:
+                button_w = max(40.0, max_x - x)
+            button.setGeometry(
+                int(round(x)), int(round(y)), int(round(button_w)), int(round(btn_h))
+            )
+            x += button_w + gap
+        total = margin_top + (row + 1) * btn_h + row * row_gap + margin_bottom
+        if force or abs(self.height() - total) >= 1.0:
+            self.setFixedHeight(int(round(total)))
+
+
 # ------------------------------------------------------------------ 详情面板
 
 
@@ -634,6 +768,9 @@ class WorkDetailPanel(QWidget):
     open_dir_requested = Signal(str)
     edit_meta_requested = Signal(str)
     open_in_library_requested = Signal(str)
+    play_requested = Signal(str)
+    search_sub_requested = Signal(str)
+    season_requested = Signal(str)
 
     def __init__(self, host: QWidget) -> None:
         super().__init__(host)
@@ -643,6 +780,7 @@ class WorkDetailPanel(QWidget):
         self._state = "hidden"
         self._work: dict | None = None
         self._work_id = ""
+        self._library: dict | None = None
         self._index_path: Path = library_mod.resolve_index_path(None)
         self._anim = QPropertyAnimation(self, b"pos", self)
         self._anim.finished.connect(self._on_anim_finished)
@@ -743,6 +881,11 @@ class WorkDetailPanel(QWidget):
         hero_layout.addLayout(info, 1)
         body_layout.addWidget(self.hero)
 
+        # 多季番剧：按季切换（单季或未拆分时隐藏）
+        self.season_switcher = _SeasonSwitcher(self.body)
+        self.season_switcher.season_requested.connect(self._emit_season)
+        body_layout.addWidget(self.season_switcher)
+
         # 六格数据
         self.stats = _StatsGrid(self.body)
         body_layout.addWidget(self.stats)
@@ -759,7 +902,25 @@ class WorkDetailPanel(QWidget):
         self.chapters_label.setVisible(False)
         body_layout.addWidget(self.chapters_label)
 
-        # 操作行
+        # 主要操作：立即播放 / 搜索字幕
+        primary_actions = QHBoxLayout()
+        primary_actions.setContentsMargins(0, 0, 0, 0)
+        primary_actions.setSpacing(8)
+        self.play_btn = self._make_action(
+            "立即播放", "用内置播放器打开这部作品的正片", kind="primary"
+        )
+        self.sub_btn = self._make_action(
+            "搜索字幕",
+            "按作品名在线搜索字幕（伪射手 / 动漫花园），按集号补齐到视频旁边",
+            kind="accent",
+        )
+        self.play_btn.clicked.connect(self._emit_play)
+        self.sub_btn.clicked.connect(self._emit_search_sub)
+        primary_actions.addWidget(self.play_btn, 1)
+        primary_actions.addWidget(self.sub_btn, 1)
+        body_layout.addLayout(primary_actions)
+
+        # 次要操作
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(6)
@@ -897,6 +1058,7 @@ class WorkDetailPanel(QWidget):
         self.cover.update()
         self.stats.refresh_theme()
         self.resource_list.update()
+        self.season_switcher.refresh_theme()
         if self._work is not None:
             meta = self._work.get("metadata")
             if isinstance(meta, dict) and meta.get("id"):
@@ -945,9 +1107,11 @@ class WorkDetailPanel(QWidget):
 
     # -- 构建界面
 
-    def _make_action(self, text: str, tooltip: str) -> QPushButton:
+    def _make_action(self, text: str, tooltip: str, *, kind: str = "action") -> QPushButton:
         button = QPushButton(text, self)
-        button.setObjectName("detailAction")
+        button.setObjectName(
+            {"primary": "detailPrimary", "accent": "detailAccent"}.get(kind, "detailAction")
+        )
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setToolTip(tooltip)
         button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -956,6 +1120,18 @@ class WorkDetailPanel(QWidget):
     def _emit_open_dir(self) -> None:
         if self._work is not None:
             self.open_dir_requested.emit(str(self._work.get("path") or ""))
+
+    def _emit_play(self) -> None:
+        if self._work is not None:
+            self.play_requested.emit(self._work_id)
+
+    def _emit_search_sub(self) -> None:
+        if self._work is not None:
+            self.search_sub_requested.emit(self._work_id)
+
+    def _emit_season(self, work_id: str) -> None:
+        if work_id and work_id != self._work_id:
+            self.season_requested.emit(work_id)
 
     def _populate(self, work: dict, index_path: Path, reset_scroll: bool) -> None:
         self._work = work
@@ -987,6 +1163,9 @@ class WorkDetailPanel(QWidget):
             self.unmatched_hint.setVisible(True)
 
         self.stats.set_work(work)
+        self.season_switcher.set_works(
+            library_mod.series_works(self._library, work), self._work_id
+        )
 
         hints = work.get("chapter_hints") if isinstance(work.get("chapter_hints"), list) else []
         chapters_text = self._chapters_text(hints)
@@ -1010,6 +1189,23 @@ class WorkDetailPanel(QWidget):
         self.section_title.setVisible(has_items)
         self.section_count.setVisible(has_items)
         self.empty_label.setVisible(not has_items)
+
+        target = library_mod.play_target(work)
+        if target is not None:
+            self.play_btn.setEnabled(True)
+            self.play_btn.setToolTip(f"用内置播放器打开：{target.name}")
+        else:
+            self.play_btn.setEnabled(False)
+            self.play_btn.setToolTip("这部作品下没有可播放的视频文件")
+        video_paths = library_mod.work_video_paths(work, existing_only=True)
+        if video_paths:
+            self.sub_btn.setEnabled(True)
+            self.sub_btn.setToolTip(
+                "按作品名在线搜字幕（伪射手 / 动漫花园），由 AI 逐条判断字幕与视频是否同作品同集再补齐"
+            )
+        else:
+            self.sub_btn.setEnabled(False)
+            self.sub_btn.setToolTip("这部作品下没有可补字幕的视频文件")
 
         if reset_scroll:
             self.scroll.verticalScrollBar().setValue(0)
@@ -1072,6 +1268,7 @@ QWidget#detailHead {{
 }}
 QLabel#detailHeadTitle {{ color: {theme.DOCK_TITLE}; background: transparent; }}
 QScrollArea#detailScroll {{ background: transparent; border: none; }}
+QScrollArea#detailScroll QWidget#qt_scrollarea_viewport {{ background: transparent; }}
 QWidget#detailBody {{ background: transparent; }}
 QFrame#detailHero {{
     background: {theme.PANEL};
@@ -1113,12 +1310,89 @@ QPushButton#detailAction:hover {{
 }}
 QPushButton#detailAction:pressed {{ background: {theme.BTN_PRESSED_BG}; }}
 QPushButton#detailAction:focus {{ border-color: {theme.BTN_FOCUS_LINE}; }}
+QPushButton#detailPrimary {{
+    min-height: 30px;
+    max-height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background: {theme.TEAL};
+    border: 1px solid {theme.TEAL};
+    color: {theme.TEAL_INK};
+    font-size: 12px;
+    font-weight: 700;
+}}
+QPushButton#detailPrimary:hover {{
+    background: {theme.PRIMARY_HOVER};
+    border-color: {theme.PRIMARY_HOVER};
+}}
+QPushButton#detailPrimary:pressed {{
+    background: {theme.PRIMARY_PRESSED};
+    border-color: {theme.PRIMARY_PRESSED};
+}}
+QPushButton#detailPrimary:disabled {{
+    background: {theme.PRIMARY_DISABLED_BG};
+    border-color: {theme.PRIMARY_DISABLED_LINE};
+    color: {theme.PRIMARY_DISABLED_TEXT};
+}}
+QPushButton#detailAccent {{
+    min-height: 30px;
+    max-height: 30px;
+    padding: 0 10px;
+    border-radius: 8px;
+    background: {theme.PANEL_2};
+    border: 1px solid {theme.TEAL};
+    color: {theme.TEAL};
+    font-size: 12px;
+    font-weight: 600;
+}}
+QPushButton#detailAccent:hover {{
+    background: {theme.BTN_HOVER_BG};
+    border-color: {theme.TEAL};
+}}
+QPushButton#detailAccent:pressed {{ background: {theme.BTN_PRESSED_BG}; }}
+QPushButton#detailAccent:disabled {{
+    background: {theme.BTN_DISABLED_BG};
+    border-color: {theme.BTN_DISABLED_LINE};
+    color: {theme.BTN_DISABLED_TEXT};
+}}
+QFrame#detailSeasons {{
+    background: {theme.PANEL_2};
+    border: 1px solid {theme.LINE};
+    border-radius: 10px;
+}}
+QLabel#detailSeasonCaption {{ color: {theme.MUTED}; background: transparent; }}
+QPushButton#detailSeasonBtn {{
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: {theme.MUTED};
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+QPushButton#detailSeasonBtn:hover {{
+    color: {theme.TEXT};
+    background: {theme.BTN_HOVER_BG};
+    border-color: {theme.BTN_HOVER_LINE};
+}}
+QPushButton#detailSeasonBtn:checked {{
+    background: {theme.TEAL};
+    border-color: {theme.TEAL};
+    color: {theme.TEAL_INK};
+}}
+QPushButton#detailSeasonBtn:checked:hover {{
+    background: {theme.PRIMARY_HOVER};
+    border-color: {theme.PRIMARY_HOVER};
+    color: {theme.TEAL_INK};
+}}
+QPushButton#detailSeasonBtn:focus {{ border-color: {theme.BTN_FOCUS_LINE}; }}
 QLabel#detailSectionTitle {{ color: {theme.SECTION}; background: transparent; }}
 QLabel#detailSectionCount {{ color: {theme.MUTED}; background: transparent; }}
 QLabel#detailUnknown {{ color: {amber}; background: transparent; }}
 """
         )
-        self.scroll.viewport().setStyleSheet("background: transparent;")
 
     # -- 绘制
 

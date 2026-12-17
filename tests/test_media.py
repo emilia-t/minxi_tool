@@ -158,5 +158,43 @@ class TestKindMetadata(unittest.TestCase):
         self.assertNotEqual(media.kind_family(media.KIND_CM), media.kind_family(media.KIND_PV))
 
 
+class TestTitleAndNoiseTags(unittest.TestCase):
+    """标题提取：末尾的校验码/技术标签不能顶替作品名（真实样本见 异域-11番小队）。"""
+
+    def test_crc_hash_tag_is_not_title(self) -> None:
+        info = parse(
+            "[YYDM-11FANS][Suzumiya Haruhi no Yuuutsu 2009][01][BDRIP]"
+            "[720P][X264-10bit_AAC][1BF88527].mp4"
+        )
+        self.assertEqual(info.title, "Suzumiya Haruhi no Yuuutsu 2009", "末尾 CRC 校验码不该被当成作品名")
+        self.assertEqual(info.episode, 1)
+
+        info = parse("[YYDM-11FANS][Suzumiya Haruhi no Yuuutsu 2009][02][BDRIP][AAC][62EB2A1A].mp4")
+        self.assertEqual(info.title, "Suzumiya Haruhi no Yuuutsu 2009")
+
+    def test_pure_letter_hex_word_is_still_title(self) -> None:
+        info = parse("[Group][DECADE][01][1080p].mkv")
+        self.assertEqual(info.title, "DECADE", "全是字母的十六进制串（DECADE）是作品名，不是哈希")
+
+    def test_technical_tail_tags_not_title(self) -> None:
+        for tag in ("v2", "SC", "TC", "WEB-DL", "Hi10P", "DVDrip"):
+            info = parse(f"[Group][Show Name][03][1080P][{tag}].mkv")
+            self.assertEqual(info.title, "Show Name", f"[{tag}] 是技术标签，不该当作品名")
+            self.assertEqual(info.episode, 3)
+
+    def test_leading_number_episode_subtitle(self) -> None:
+        info = parse("01_涼宮春日的憂鬱 I.ass")
+        self.assertEqual(info.title, "01_涼宮春日的憂鬱 I", "标题不该被切")
+        self.assertEqual(info.episode, 1)
+
+        info = parse("12_某话.ass")
+        self.assertEqual(info.episode, 12)
+
+    def test_leading_number_not_episode_for_title_or_year(self) -> None:
+        self.assertIsNone(parse("86 - Eighty Six.ass").episode, "标题开头的数字不是集号")
+        self.assertIsNone(parse("2012_年度精选.ass").episode, "年份不是集号")
+        self.assertIsNone(parse("99.9 刑事専門弁護士.ass").episode)
+
+
 if __name__ == "__main__":
     unittest.main()

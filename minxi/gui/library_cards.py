@@ -78,9 +78,17 @@ def _ai_of(work: dict) -> dict:
 
 
 def display_title(work: dict) -> str:
-    """卡片主标题：优先 AI 翻译的中文标题，退回文件夹名。"""
+    """卡片主标题：优先 AI 翻译的中文标题，退回作品标题 / 文件夹名。
+
+    多季拆出来的季度作品若标题里还没带季名（例如 AI 只给了系列名），补上
+    ``season_label``，保证仓库里每一季的卡片能区分开。
+    """
     title = str(_ai_of(work).get("title_zh") or "").strip()
-    return title or str(work.get("title") or work.get("folder") or "").strip() or "（未命名）"
+    title = title or str(work.get("title") or work.get("folder") or "").strip() or "（未命名）"
+    label = str(work.get("season_label") or "").strip()
+    if label and label.casefold() not in title.casefold():
+        title = f"{title} {label}"
+    return title
 
 
 def display_orig(work: dict) -> str:
@@ -312,6 +320,13 @@ class WorkCard(QWidget):
         if self.orig:
             lines.append(self.orig)
         lines.append(f"文件夹：{work.get('path', '')}")
+        if work.get("series_title"):
+            label = str(work.get("season_label") or "").strip()
+            lines.append(
+                f"系列：{work['series_title']}"
+                + (f" · 当前 {label}" if label else "")
+                + "（单击详情可切换各季）"
+            )
         lines.append(
             f"正片 {self.unit} · 资源 {self.res_count} · 附属 {self.acc_count} · 体积 {self.size_text}"
         )
@@ -721,6 +736,13 @@ class CardsPage(QWidget):
         for card in self._cards:
             card.set_selected(card.work_id == work_id)
 
+    def ensure_visible(self, work_id: str) -> None:
+        """把对应卡片滚到可视区（切换季度时同步仓库列表选中项）。"""
+        for card in self._cards:
+            if card.work_id == work_id:
+                self.scroll.ensureWidgetVisible(card, 0, 24)
+                break
+
     def _on_card_clicked(self, work_id: str) -> None:
         """每次单击都发 work_selected（重复点同一张卡也会触发）。"""
         self.select(work_id)
@@ -938,6 +960,13 @@ class WarehouseView(QWidget):
     def work(self, work_id: str) -> dict | None:
         return self._work_by_id.get(work_id)
 
+    def select_work(self, work_id: str) -> None:
+        """同步选中某张卡片并滚到可见（详情页切换季度时用）。"""
+        if work_id not in self._work_by_id:
+            return
+        self.cards.select(work_id)
+        self.cards.ensure_visible(work_id)
+
     def library(self) -> dict | None:
         return self._library
 
@@ -948,6 +977,34 @@ class WarehouseView(QWidget):
         work = self._work_by_id.get(work_id)
         if work is not None:
             self._open_meta_dialog_for(work)
+
+    def refresh_work(self, work_id: str) -> dict | None:
+        """重扫索引里的某部作品并写回索引（补齐字幕后刷新资源清单 / 卡片 / 详情）。"""
+        if not isinstance(self._library, dict):
+            return None
+        try:
+            work = library_mod.refresh_work(self._library, work_id)
+        except OSError as exc:
+            self.cards.set_status(f"刷新作品失败：{exc}", "error")
+            self.console.write(f"刷新作品失败：{exc}", "error")
+            return None
+        if work is None:
+            message = "刷新作品失败：作品或目录已不存在"
+            self.cards.set_status(message, "warn")
+            self.console.write(message, "warn")
+            return None
+        try:
+            saved = library_mod.save_index(self._library, self.cfg.library_index_path)
+        except OSError as exc:
+            self.cards.set_status(f"保存索引失败：{exc}", "error")
+            self.console.write(f"保存索引失败：{exc}", "error")
+            return None
+        self._index_path = Path(saved)
+        self._install(self._library)
+        self.cards.set_status(
+            f"已重扫作品并写回索引：{work.get('title', '')}（{saved}）", "ok"
+        )
+        return work
 
     # -- 内部
 

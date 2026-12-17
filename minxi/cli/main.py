@@ -198,7 +198,9 @@ def build_parser() -> argparse.ArgumentParser:
     search_check.add_argument("--limit", type=int, default=30, help="每个来源最多几条，默认 30")
     search_check.add_argument("--json", action="store_true", help="输出 JSON")
 
-    grab_check = csub.add_parser("grab", help="取搜索结果的第 N 条，下载并补齐到视频目录")
+    grab_check = csub.add_parser(
+        "grab", help="取搜索结果的第 N 条，下载并补齐到视频目录（--ai 用 AI 理解配对）"
+    )
     grab_check.add_argument("query", help="搜索关键词，一般填作品名")
     grab_check.add_argument("--index", type=int, default=1, help="取第几条结果，默认 1")
     grab_check.add_argument("--source", default="all", help="来源，同 search")
@@ -216,6 +218,10 @@ def build_parser() -> argparse.ArgumentParser:
     grab_check.add_argument(
         "--set", dest="sub_set", default="",
         help="压缩包里有多套字幕时用哪一套（名字见 grab 输出，如「雪飘」）",
+    )
+    grab_check.add_argument(
+        "--ai", action="store_true",
+        help="解压后把每个字幕与本地视频交给 AI 理解配对（高置信 + 复核通过才写入，不回退规则配对）",
     )
     grab_check.add_argument("--yes", action="store_true", help="确认下载并写盘（不给则只预演）")
     grab_check.add_argument("--json", action="store_true", help="输出 JSON")
@@ -340,6 +346,16 @@ def _cmd_doctor(out: OutFn) -> int:
     checks.append(
         ("PySide6", "已安装" if has_qt else "未安装",
          "可启动图形界面" if has_qt else "仅命令行可用，安装：pip install PySide6")
+    )
+    has_mm = has_qt and importlib.util.find_spec("PySide6.QtMultimedia") is not None
+    checks.append(
+        (
+            "视频播放器",
+            "可用" if has_mm else "未安装 QtMultimedia",
+            "内置 MP4 / MKV 播放器与同名字幕叠加"
+            if has_mm
+            else "内置播放器会降级为提示页，其它工具不受影响",
+        )
     )
 
     cfg_path = config_mod.config_path()
@@ -1035,8 +1051,21 @@ def _cmd_subcheck_grab(args: argparse.Namespace, out: OutFn) -> int:
 
     if not args.yes:
         out("", "info")
+        if getattr(args, "ai", False):
+            out("配对方式：AI 高置信配对 + 独立复核 + 本地校验（不靠集号规则配对）", "info")
         out("这是预演：确认后加 --yes 才会下载并写盘。", "info")
         return EXIT_OK
+
+    ai_cfg = None
+    if getattr(args, "ai", False):
+        cfg = config_mod.Config.load()
+        ai_cfg = _library_llm_config(cfg)
+        if not ai_cfg.ready:
+            out(
+                "尚未配置 AI 服务，请先到「设置 → 在线 AI 服务」填写接口地址、模型与 API Key。",
+                "error",
+            )
+            return EXIT_FAILED
 
     cache = Path(args.out).expanduser() if args.out else subsearch.cache_dir(config_mod.app_dir())
     try:
@@ -1046,6 +1075,8 @@ def _cmd_subcheck_grab(args: argparse.Namespace, out: OutFn) -> int:
             videos=videos,
             overwrite=args.overwrite,
             prefer_set=args.sub_set or None,
+            ai_cfg=ai_cfg,
+            work_title=args.query,
         )
     except subsearch.SearchError as exc:
         out(f"下载失败：{exc}", "error")
@@ -1066,6 +1097,9 @@ def _cmd_subcheck_grab(args: argparse.Namespace, out: OutFn) -> int:
                 "note": result.note,
                 "set": result.chosen,
                 "sets": [{"name": s.label, "files": len(s.files)} for s in result.sets],
+                "ai": result.ai,
+                "ai_cached": result.ai_cached,
+                "error": result.error,
                 "torrent": (
                     {
                         "name": result.meta.name,
@@ -1080,6 +1114,9 @@ def _cmd_subcheck_grab(args: argparse.Namespace, out: OutFn) -> int:
             out,
         )
     out("", "info")
+    if result.error:
+        out(result.error, "error")
+        return EXIT_FAILED
     out(result.summary(), "ok" if result.ok else "warn")
     if len(result.sets) > 1:
         # 包里几套字幕都列出来：--set 后面填的就是这里的名字

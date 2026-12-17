@@ -95,50 +95,80 @@ def match(
     used_videos: dict[str, int] = {}
 
     for info in sub_infos:
-        if info.episode is None:
-            result.unmatched.append((info.path, "无法从文件名识别集号"))
-            continue
-
-        candidates = by_episode.get(info.episode, [])
-        if not candidates:
-            result.unmatched.append(
-                (info.path, f"没有第 {info.episode:02d} 集对应的视频")
-            )
-            continue
-
-        same_kind = [v for v in candidates if v.kind == info.kind]
-        if not same_kind:
-            # OVA 与 SP 是同一类东西，只是各家写法不同：视频叫 [OVA]、字幕叫 [SP01]
-            # 很常见。同类型优先，退一步再按大类配，免得拆细类型后反而配不上。
-            family = media.kind_family(info.kind)
-            if family != info.kind:
-                same_kind = [v for v in candidates if media.kind_family(v.kind) == family]
         chosen: media.MediaInfo | None = None
         reason = ""
         score = 1.0
-
-        if same_kind:
-            chosen = _pick(same_kind, info)
-            reason = f"集号一致（{info.kind_label}）"
-        elif policy == "strict":
-            result.unmatched.append(
-                (info.path, f"类型不同：字幕是{info.kind_label}，视频里没有同类型第 {info.episode:02d} 集")
-            )
-            continue
-        elif info.kind in media.NO_CROSS_KIND:
-            # CM01 的 1 和正片第 1 集只是数字撞了，不是同一集
-            result.unmatched.append(
-                (info.path, f"{info.kind_label} 与正片不是同一套编号，不做跨类型配对")
-            )
-            continue
+        if info.episode is None:
+            # 剧场版 / 没有集号的视频（如单部电影）：同类型且同样没有集号的视频是候选，
+            # 只有一个时直接配；有多个（系列剧场版）时按标题相似度挑最接近的那一部。
+            bare = [
+                video
+                for video in video_infos
+                if video.episode is None
+                and media.kind_family(video.kind) == media.kind_family(info.kind)
+            ]
+            if len(bare) == 1:
+                chosen = bare[0]
+                reason = "无集号，同类型唯一视频"
+                score = 0.9
+            elif len(bare) > 1:
+                ranked = sorted(
+                    bare,
+                    key=lambda video: (
+                        _title_score(video.title, info.title),
+                        video.confidence,
+                    ),
+                    reverse=True,
+                )
+                best = _title_score(ranked[0].title, info.title)
+                runner_up = _title_score(ranked[1].title, info.title)
+                if info.title and ranked[0].title and best >= 0.6 and best > runner_up:
+                    chosen = ranked[0]
+                    reason = f"无集号，标题相似（{best:.2f}）"
+                    score = max(0.6, best)
+            if chosen is None:
+                result.unmatched.append((info.path, "无法从文件名识别集号"))
+                continue
         else:
-            chosen = _pick(candidates, info)
-            reason = f"{CROSS_KIND}：{info.kind_label} → {chosen.kind_label}"
-            score = 0.6
+            candidates = by_episode.get(info.episode, [])
+            if not candidates:
+                result.unmatched.append(
+                    (info.path, f"没有第 {info.episode:02d} 集对应的视频")
+                )
+                continue
 
-        if chosen is None:
-            result.unmatched.append((info.path, "候选视频为空"))
-            continue
+            same_kind = [v for v in candidates if v.kind == info.kind]
+            if not same_kind:
+                # OVA 与 SP 是同一类东西，只是各家写法不同：视频叫 [OVA]、字幕叫 [SP01]
+                # 很常见。同类型优先，退一步再按大类配，免得拆细类型后反而配不上。
+                family = media.kind_family(info.kind)
+                if family != info.kind:
+                    same_kind = [
+                        v for v in candidates if media.kind_family(v.kind) == family
+                    ]
+
+            if same_kind:
+                chosen = _pick(same_kind, info)
+                reason = f"集号一致（{info.kind_label}）"
+            elif policy == "strict":
+                result.unmatched.append(
+                    (info.path, f"类型不同：字幕是{info.kind_label}，视频里没有同类型第 {info.episode:02d} 集")
+                )
+                continue
+            elif info.kind in media.NO_CROSS_KIND:
+                # CM01 的 1 和正片第 1 集只是数字撞了，不是同一集
+                result.unmatched.append(
+                    (info.path, f"{info.kind_label} 与正片不是同一套编号，不做跨类型配对")
+                )
+                continue
+            else:
+                chosen = _pick(candidates, info)
+                reason = f"{CROSS_KIND}：{info.kind_label} → {chosen.kind_label}"
+                score = 0.6
+
+            if chosen is None:
+                result.unmatched.append((info.path, "候选视频为空"))
+                continue
 
         # 不同字幕格式（.ass / .srt / .vtt）目标名各有各的后缀，互不占用槽位；
         # 只有同视频、同格式的多份字幕才按「语言是否标注」判冲突。

@@ -37,7 +37,7 @@ import zipfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import fs, match, media
+from . import fs, llm, match, media, subai
 from . import torrent as torrent_mod
 from .subcheck import EXTERNAL_EXTS
 
@@ -563,6 +563,8 @@ class SubSet:
 
     name: str
     files: list[Path]
+    # 这套字幕的解压根目录：给 AI 看相对路径时用，目录名常带季/集信息
+    base: Path | None = None
 
     @property
     def label(self) -> str:
@@ -667,7 +669,7 @@ def _extract_into(
     sets: list[SubSet] = []
     subs = [path for path in files if path.suffix.lower() in EXTERNAL_EXTS]
     if subs:
-        sets.append(SubSet("", subs))
+        sets.append(SubSet("", subs, folder))
     if depth >= MAX_NEST:
         return sets
 
@@ -688,7 +690,7 @@ def _extract_into(
             problems.append(f"{name} 解不开（{exc}）")
             continue
         for child in children:
-            sets.append(SubSet(child.name or name, child.files))
+            sets.append(SubSet(child.name or name, child.files, child.base or folder / name))
     return sets
 
 
@@ -720,15 +722,36 @@ def extract_archive(archive: str | Path, dest: str | Path) -> tuple[list[Path], 
     return [path for subset in sets for path in subset.files], note
 
 
-def _set_score(subset: SubSet, videos: list[Path]) -> tuple[int, int, int]:
+def _set_score(
+    subset: SubSet,
+    videos: list[Path],
+    *,
+    ai_cfg: llm.LlmConfig | None = None,
+    work_title: str = "",
+    pack_title: str = "",
+) -> tuple[int, int, int]:
     """一套字幕在这个视频目录里合不合用。
 
     先看能配上几集（最要紧），再看简繁齐不齐，最后偏向文件少的那套——
     同样 12 集，24 个文件的通常没夹带一堆预告和特典。
+
+    ``ai_cfg`` 给了就整套交给 AI 判断，规则匹配不参与选套。
     """
     if not videos:
         return (0, 0, len(subset.files))
-    pairs = match.match(subset.files, list(videos), policy="auto").pairs
+    if ai_cfg is not None:
+        result, _cached = subai.match_subtitles(
+            list(subset.files),
+            list(videos),
+            ai_cfg,
+            work_title=work_title,
+            pack_title=pack_title,
+            set_label=subset.label,
+            sub_base=subset.base,
+        )
+    else:
+        result = match.match(list(subset.files), list(videos), policy="auto")
+    pairs = result.pairs
     covered = {str(pair.video.path).lower() for pair in pairs}
     langs = {guess_lang(pair.sub.path) for pair in pairs}
     both = 1 if {"sc", "tc"} <= langs else 0
@@ -739,6 +762,10 @@ def pick_set(
     sets: list[SubSet],
     videos: list[Path] | tuple[Path, ...] = (),
     prefer: str | None = None,
+    *,
+    ai_cfg: llm.LlmConfig | None = None,
+    work_title: str = "",
+    pack_title: str = "",
 ) -> SubSet:
     """从几套字幕里挑一套。``prefer`` 给了就用它，认不出才退回自动挑。"""
     if prefer:
@@ -747,14 +774,23 @@ def pick_set(
                 return subset
     if len(sets) == 1:
         return sets[0]
-    return max(sets, key=lambda subset: _set_score(subset, list(videos)))
+    return max(
+        sets,
+        key=lambda subset: _set_score(
+            subset,
+            list(videos),
+            ai_cfg=ai_cfg,
+            work_title=work_title,
+            pack_title=pack_title,
+        ),
+    )
 
 
 # ------------------------------------------------------------------ 补齐
 
 @dataclass
 class GrabResult:
-    """一次「下载并补齐」的结果。"""
+    """一次「下载并补齐 / AI 补齐」的结果。"""
 
     saved: Path | None = None
     files: list[Path] = field(default_factory=list)
@@ -765,10 +801,14 @@ class GrabResult:
     # 压缩包里可能有好几套字幕（每个字幕组一套），下面记下全部和这次用的那套
     sets: list[SubSet] = field(default_factory=list)
     chosen: str = ""
+    # AI 配对模式：是否走了 AI、是否命中本地缓存、整体失败原因（失败时一个字幕都不写）
+    ai: bool = False
+    ai_cached: bool = False
+    error: str = ""
 
     @property
     def ok(self) -> bool:
-        return bool(self.placed or self.saved)
+        return bool((self.placed or self.saved) and not self.error)
 
     def summary(self) -> str:
         bits: list[str] = []
@@ -806,16 +846,27 @@ def grab(
     overwrite: bool = False,
     prefer_set: str | None = None,
     fetch=_http_get,
+    ai_cfg: llm.LlmConfig | None = None,
+    work_title: str = "",
 ) -> GrabResult:
-    """下载一条结果，并把字幕按集号放到视频旁边。
+    """下载一条结果，并把字幕放到视频旁边。
 
     ``videos`` 为空时只把字幕下载到 ``dest_dir``，不做配对——命令行可以
     先看看下到了什么，再决定往哪儿放。
 
     ``prefer_set`` 用来在「一个包里好几套字幕」时指定用哪一套；不给就按
     「能配上最多集、简繁齐全、文件更少」自动挑。
+
+    ``ai_cfg`` 给了就进入 **AI 补齐模式**：解压后每个字幕文件与本地视频的
+    对应关系完全交给大模型判断（两轮：配对 + 挑刺复核 + 本地安全否决），
+    规则匹配不参与配对。AI 未配置或调用失败时直接报错、不写盘，绝不回退
+    到规则配对，避免把别的作品/续作的字幕按集号硬挂上去。
     """
-    result = GrabResult()
+    if videos and ai_cfg is not None and not ai_cfg.ready:
+        raise SearchError(
+            "尚未配置 AI 服务，请先到「设置 → 在线 AI 服务」填写接口地址、模型与 API Key。"
+        )
+    result = GrabResult(ai=ai_cfg is not None)
     saved = download(hit, dest_dir, fetch=fetch)
     result.saved = saved
     suffix = saved.suffix.lower()
@@ -827,6 +878,11 @@ def grab(
             result.note = f"种子解析失败：{exc}"
             return result
         result.note = result.meta.subtitle_summary()
+        return result
+
+    def ai_failed(message: str) -> GrabResult:
+        result.error = message
+        result.note = message
         return result
 
     with tempfile.TemporaryDirectory(prefix="minxi-sub-") as temp:
@@ -842,7 +898,17 @@ def grab(
             if not sets:
                 result.note = "压缩包里没有字幕文件" + (f"（{note}）" if note else "")
                 return result
-            chosen = pick_set(sets, videos, prefer_set)
+            try:
+                chosen = pick_set(
+                    sets,
+                    videos,
+                    prefer_set,
+                    ai_cfg=ai_cfg,
+                    work_title=work_title,
+                    pack_title=hit.title,
+                )
+            except llm.LlmError as exc:
+                return ai_failed(f"AI 配对失败：{exc}")
             result.chosen = chosen.label
             result.files = list(chosen.files)
             result.note = note
@@ -875,7 +941,25 @@ def grab(
                 _copy_into(item, target)
             return result
 
-        paired = match.match(result.files, list(videos), policy="auto")
+        if ai_cfg is not None:
+            try:
+                paired, cached = subai.match_subtitles(
+                    result.files,
+                    list(videos),
+                    ai_cfg,
+                    work_title=work_title,
+                    pack_title=hit.title,
+                    set_label=chosen.label if chosen is not None else "",
+                    sub_base=chosen.base if chosen is not None else None,
+                )
+            except llm.LlmError as exc:
+                return ai_failed(f"AI 配对失败：{exc}")
+            result.ai = True
+            result.ai_cached = cached
+            ai_bit = f"AI 高置信配对 {len(paired.pairs)} 条" + ("（缓存）" if cached else "")
+            result.note = " · ".join(part for part in (result.note, ai_bit) if part)
+        else:
+            paired = match.match(result.files, list(videos), policy="auto")
         # 目标名在这里重算：字幕组常写「[简]」「[繁日]」这种中文标记，
         # media.detect_lang 只认点分隔的英文缩写，直接用会丢掉语言后缀。
         used: set[str] = set()

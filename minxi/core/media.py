@@ -129,6 +129,10 @@ _EP_RULES: tuple[tuple[re.Pattern[str], float, str], ...] = (
     # 「Show - 01 (BD 1280x720 AVC)」：集号后面直接跟括号，常见于 Seed-Raws 一类
     (re.compile(r"[-_]\s*(\d{1,3})(?:v\d)?\s*(?=[\(\[（【]|$)"), 0.60, "- NN ("),
     (re.compile(r"(?:^|\s)(\d{1,3})(?:v\d)?\s*$"), 0.55, "尾部数字"),
+    # 「01_涼宮春日的憂鬱 I.ass」「12_某话.ass」：集号写最前面用下划线/点隔开。
+    # 只认 2 位数字且紧跟 `_` 或 `.`（后面不能还是数字），避免把「86 - Eighty Six」
+    # 这种标题开头的数字，或「2012_xxx」这类年份误当集号。
+    (re.compile(r"^(\d{2})(?:v\d)?[_.]\s*(?=\D)"), 0.50, "开头 NN_"),
 )
 
 _SEASON_EP = re.compile(r"\bS(\d{1,2})\s*E(\d{1,4})\b", re.IGNORECASE)
@@ -190,11 +194,18 @@ _KIND_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 
 # 判断同名块里哪些是「技术标签」，不算作品名
 _NOISE_TAG = re.compile(
-    r"^(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|b[dr]rip|web-?rip|hevc.*|h\.?26[45].*|avc.*|x26[45].*|"
-    r"\d+bit|flac.*|aac.*|ac3.*|dts.*|ma10p|yuv\d+p?\d*|bd|tv|ch[s t]?|gb|big5|jpn|japanese|"
+    r"^(?:\d{3,4}[pi]|\d{3,4}x\d{3,4}|b[dr]rip|(?:dvd|tv|web)-?rip|web-?dl|hevc.*|h\.?26[45].*|avc.*|x26[45].*|"
+    r"\d+bit|flac.*|aac.*|ac3.*|dts.*|ma10p|hi10p?|yuv\d+p?\d*|bd|tv|v\d{1,2}|ch[s t]?|gb|sc|tc|big5|jpn|japanese|"
     r"简体|繁體|简繁|外挂|内嵌|字幕|全集|\d{1,2}-\d{1,3}.*|mkv|mp4|ass|srt|ssa)$",
     re.IGNORECASE,
 )
+
+# 压制组写在文件名末尾的校验码 / 哈希：`[YYDM-11FANS][...][01][BDRIP][720P][X264-10bit_AAC][1BF88527].mp4`
+# 里的 `[1BF88527]`（CRC32 或哈希前缀，8 位十六进制）。它和标题一样在方括号里，
+# 若当成作品名，同一部番每一集的「标题」都会变成各自的哈希，字幕检查分组被拆成
+# 一集一组、在线搜字幕也只拿到 1 集。要求至少含一个数字，避免把 `DECADE` 这类
+# 纯字母词误伤；纯数字的 `[12345678]` 已被 _title_like 的 isdigit 拦下。
+_HASH_TAG = re.compile(r"^(?=[0-9A-F]*\d)[0-9A-F]{6,}$", re.IGNORECASE)
 
 # 「发行范围」标记：说明这套资源覆盖哪些集，不代表这一个文件的类型或集号。
 # 典型：[01-12TV全集+SP] —— 若照字面识别，24 个正片字幕会被整批误判成 SP。
@@ -404,7 +415,7 @@ def _title_like(text: str, *, tag: bool = False) -> bool:
     text = text.strip().strip("[]()（）【】-_ ").strip()
     if len(text) < 2 or text.isdigit():
         return False
-    if _NOISE_TAG.match(text) or _SEASON_ONLY.match(text) or _EP_ONLY.match(text):
+    if _NOISE_TAG.match(text) or _HASH_TAG.match(text) or _SEASON_ONLY.match(text) or _EP_ONLY.match(text):
         return False
     # 整块就是类型标记（[Mini Anime]、[SP]、[NCOP]）时不是作品名
     if tag and _kind_from_tags([text]) is not None:

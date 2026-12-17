@@ -178,7 +178,7 @@ class TestLogDir(TempAppData):
         self.assertEqual(logfile.log_dir(), self.appdata / "minxi" / "logs")
 
 
-class TestUiScale(unittest.TestCase):
+class TestUiScale(TempAppData):
     def test_presets(self) -> None:
         self.assertEqual(config_mod.UI_SCALE_DEFAULT, 100)
         self.assertEqual(config_mod.UI_SCALES, (100, 125, 150, 175, 200, 250, 300))

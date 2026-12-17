@@ -27,8 +27,9 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable
 
+from .. import __version__
 from . import config as config_mod
-from . import fs, llm, media, mkv, mp4, subcheck
+from . import fs, llm, media, mkv, mp4, subcheck, subsearch
 
 LogFn = Callable[[str], None] | None
 
@@ -844,6 +845,10 @@ def _build_work(scan_work: dict, old_work: dict | None) -> dict:
         "resources": resources,
         "accessories": accessories,
     }
+    # 多季番剧拆出来的季度作品：记录所属系列与季标，供仓库详情切换季度用
+    if scan_work.get("series_id"):
+        for key in _SERIES_FIELDS:
+            work[key] = scan_work.get(key)
     work["stats"] = _work_stats(
         resources,
         accessories,
@@ -852,6 +857,517 @@ def _build_work(scan_work: dict, old_work: dict | None) -> dict:
         file_count=len(files),
     )
     return work
+
+
+# ------------------------------------------------------------------ 多季番剧拆分
+
+
+_SERIES_FIELDS = ("series_id", "series_title", "season", "season_label", "season_index")
+
+# 附属内容目录（花絮 / 特典 / 广告 / 演唱会等）：不当作一季，文件归到正传那部
+_SEASON_EXTRA_DIR = re.compile(
+    r"(?:^|[\s._\-\[(（&+/])(?:sps?|specials?|bonus|extras?|cms?|ncs?|ncop|nced|oped|op|ed|"
+    r"pvs?|previews?|menus?|live|events?|concerts?|music|ost|scans?|artbooks?|cds?|cd_album)"
+    r"(?=$|[\s._\-\])）&+/])"
+    r"|特典|映像|预告|花絮|访谈|原画|设定|广告|番宣|台词本?|台本|分镜|絵コンテ|演唱会",
+    re.IGNORECASE,
+)
+
+# 拆分时只把「正片 / 剧场版 / OVA 等」当一季；纯 NC / PV / 菜单组不算一季
+_SEASON_MAIN_KINDS = frozenset(
+    {
+        media.KIND_NORMAL,
+        media.KIND_MOVIE,
+        media.KIND_OVA,
+        media.KIND_SP,
+        media.KIND_MINI,
+        media.KIND_REMIX,
+        media.KIND_MUSIC,
+        media.KIND_DRAMA,
+    }
+)
+
+_CN_NUM_DIGITS = "零一二三四五六七八九"
+
+
+def _cn_num_text(value: int) -> str:
+    """1 → 一、12 → 十二、20 → 二十（季名用）。"""
+    if value <= 0:
+        return str(value)
+    if value <= 10:
+        return "十" if value == 10 else _CN_NUM_DIGITS[value]
+    if value < 20:
+        return "十" + _CN_NUM_DIGITS[value % 10]
+    if value < 100:
+        tens, ones = divmod(value, 10)
+        return _CN_NUM_DIGITS[tens] + "十" + (_CN_NUM_DIGITS[ones] if ones else "")
+    return str(value)
+
+
+def _season_label_of(value: int) -> str:
+    return f"第{_cn_num_text(value)}季"
+
+
+def _is_extra_dir_name(name: str) -> bool:
+    text = str(name or "")
+    if not _SEASON_EXTRA_DIR.search(text):
+        return False
+    # 「K-ON_TV+Film+CD+...」这类合集包裹目录名字很长、带 TV / Film / Season，
+    # 不能因为里面出现 CD 就当成附属目录跳过
+    if re.search(r"(?i)(?:^|[^a-z])(?:tv|film|movies?|season|s\d{1,2})(?:[^a-z]|$)", text):
+        return False
+    return True
+
+
+_SEASON_CN_RE = re.compile(r"第\s*([0-9一二三四五六七八九十两]+)\s*[季期部]")
+_SEASON_EN_RE = re.compile(
+    r"(?i)(?:season\s*0?(\d{1,2})"
+    r"|(?<![\dA-Za-z])s0?(\d{1,2})(?!\d)"
+    r"|(\d{1,2})(?:st|nd|rd|th)\s+season)"
+)
+_ROMAN_SEASON_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(ii|iii|iv)(?![A-Za-z0-9])")
+_ROMAN_NUMBERS = {"ii": 2, "iii": 3, "iv": 4}
+_MOVIE_RE = re.compile(
+    r"劇場版|剧场版|the\s+movie|(?<![A-Za-z])movies?(?![A-Za-z])|(?<![A-Za-z])films?(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_OVA_RE = re.compile(
+    r"(?<![A-Za-z])(?:ova|oad)(?![A-Za-z])|特別篇|特别篇|番外篇?", re.IGNORECASE
+)
+_YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)(?![xX])")
+
+
+def _bucket_marker(leaf: str, series_title: str) -> tuple[str | None, int | None]:
+    """看一季的目录名（或文件名）是什么：season / year / movie / ova / None。"""
+    name = str(leaf or "")
+    match = _SEASON_CN_RE.search(name)
+    if match:
+        value = media.cn_to_int(match.group(1))
+        if value:
+            return "season", value
+    match = _SEASON_EN_RE.search(name)
+    if match:
+        raw = next((group for group in match.groups() if group), None)
+        if raw is not None:
+            value = int(raw)
+            if 1 <= value <= 30:
+                return "season", value
+    match = _ROMAN_SEASON_RE.search(name)
+    if match:
+        return "season", _ROMAN_NUMBERS[match.group(1).lower()]
+    if series_title:
+        # 无职转生1 / [刀剑神域2]：系列名后紧跟 1–9
+        match = re.search(
+            re.escape(series_title) + r"\s*[\[\s]?\s*([1-9])(?!\d)", name
+        )
+        if match:
+            return "season", int(match.group(1))
+    if _MOVIE_RE.search(name):
+        return "movie", None
+    if _OVA_RE.search(name):
+        return "ova", None
+    years = [int(item) for item in _YEAR_RE.findall(name)]
+    if years:
+        return "year", years[0]
+    return None, None
+
+
+def _clean_bucket_title(leaf: str) -> str:
+    """粗略去掉发布组 / 画质标签，用于判断哪一季是「本篇」。"""
+    text = re.sub(r"\[[^\]]*\]", " ", str(leaf or ""))
+    text = re.sub(r"\([^)]*\)", " ", text)
+    text = re.split(
+        r"(?i)\s*(?:\[|\b(?:BD|BDRip|WebRip|TV|Ma10p|1080p|720p|HEVC|AVC|x264|x265|FLAC|AAC|SPs?)\b)",
+        text,
+    )[0]
+    return re.sub(r"[\s_.\-]+", " ", text).strip()
+
+
+def _rel_under(rel: str, prefix: str) -> bool:
+    return bool(prefix) and (rel == prefix or rel.startswith(prefix + "/"))
+
+
+def _bucket_prefixes(video_rels: list[str]) -> list[str] | None:
+    """找同一作品文件夹里的季度目录：按层往下分组，跳过纯附属目录。"""
+    prefix = ""
+    while True:
+        prefix_parts = tuple(prefix.split("/")) if prefix else ()
+        groups: dict[str, list[str]] = {}
+        for rel in video_rels:
+            parts = PurePosixPath(rel).parts
+            if prefix_parts and parts[: len(prefix_parts)] != prefix_parts:
+                continue
+            rest = parts[len(prefix_parts) :]
+            key = "" if len(rest) == 1 else rest[0]
+            groups.setdefault(key, []).append(rel)
+        non_extra = [
+            key
+            for key, rels in groups.items()
+            if rels and not (key and _is_extra_dir_name(key))
+        ]
+        if len(non_extra) >= 2:
+            prefixes: list[str] = []
+            for key in non_extra:
+                if key:
+                    prefixes.append(f"{prefix}/{key}" if prefix else key)
+                else:
+                    prefixes.append(prefix)
+            return prefixes
+        if len(non_extra) == 1 and non_extra[0]:
+            child = f"{prefix}/{non_extra[0]}" if prefix else non_extra[0]
+            child_parts = PurePosixPath(child).parts
+            child_groups: dict[str, list[str]] = {}
+            for rel in video_rels:
+                parts = PurePosixPath(rel).parts
+                if parts[: len(child_parts)] != child_parts:
+                    continue
+                rest = parts[len(child_parts) :]
+                key = "" if len(rest) == 1 else rest[0]
+                child_groups.setdefault(key, []).append(rel)
+            child_non_extra = [
+                key
+                for key, rels in child_groups.items()
+                if rels and not (key and _is_extra_dir_name(key))
+            ]
+            # 只有外层是「合集包裹目录」且里面还分得出子目录时才继续往下
+            if any(key for key in child_non_extra) or len(child_non_extra) >= 2:
+                prefix = child
+                continue
+        return None
+
+
+def _classify_buckets(
+    entries: list[dict], series_title: str
+) -> list[dict]:
+    """给每个季度桶定顺序、季号与显示名（第一季 / 第二季 / 剧场版 / OVA / 2009）。"""
+    max_normal = max(
+        (int(item["kinds"].get(media.KIND_NORMAL, 0)) for item in entries), default=0
+    )
+    has_explicit_one = any(
+        item["marker"] == "season" and item["value"] == 1 for item in entries
+    )
+    cleaned = [item["clean"] for item in entries if item["clean"]]
+    for item in entries:
+        marker, value = item["marker"], item["value"]
+        if marker is None:
+            normals = int(item["kinds"].get(media.KIND_NORMAL, 0))
+            movies = int(item["kinds"].get(media.KIND_MOVIE, 0))
+            if movies and not normals:
+                item["kind"] = "movie"
+            elif item.get("bucket_root") and not has_explicit_one:
+                # 外层包裹目录本身放了本篇、下面另有剧场版 / OVA 子目录
+                item["kind"] = "season"
+                item["value"] = 1
+            elif (
+                item["clean"]
+                and len(item["clean"]) >= 2
+                and not has_explicit_one
+                and any(
+                    other != item["clean"]
+                    and other.casefold().startswith(item["clean"].casefold())
+                    for other in cleaned
+                )
+            ):
+                # 「本篇」目录是其它续作目录名的前缀：例如 ...Sekai vs ...Sekai II
+                item["kind"] = "season"
+                item["value"] = 1
+            elif normals <= 2 and max_normal >= 3:
+                item["kind"] = "ova"
+            else:
+                item["kind"] = "season"
+        else:
+            item["kind"] = marker
+        item["label"] = ""
+
+    seasons = [item for item in entries if item["kind"] == "season"]
+    years = [item for item in entries if item["kind"] == "year"]
+    ovas = [item for item in entries if item["kind"] == "ova"]
+    movies = [item for item in entries if item["kind"] == "movie"]
+
+    explicit = sorted(
+        (item for item in seasons if item["value"]),
+        key=lambda item: (
+            int(item["value"]),
+            fs.natural_key(str(item["leaf"]).casefold()),
+        ),
+    )
+    plain = sorted(
+        (item for item in seasons if not item["value"]),
+        key=lambda item: (
+            0 if item.get("bucket_root") else 1,
+            fs.natural_key(str(item["leaf"]).casefold()),
+        ),
+    )
+    next_number = 1
+    for item in explicit:
+        number = int(item["value"])
+        next_number = max(next_number, number + 1)
+        item["label"] = _season_label_of(number)
+    for item in plain:
+        item["value"] = next_number
+        item["label"] = _season_label_of(next_number)
+        next_number += 1
+
+    for item in sorted(years, key=lambda item: int(item["value"])):
+        item["label"] = str(item["value"])
+
+    ovas.sort(key=lambda item: fs.natural_key(str(item["leaf"]).casefold()))
+    for index, item in enumerate(ovas):
+        item["label"] = "OVA" if index == 0 else f"OVA {index + 1}"
+
+    movies.sort(key=lambda item: fs.natural_key(str(item["leaf"]).casefold()))
+    for index, item in enumerate(movies):
+        item["label"] = "剧场版" if index == 0 else f"剧场版 {index + 1}"
+
+    ordered = (
+        sorted(
+            seasons,
+            key=lambda item: (
+                int(item["value"] or 99),
+                fs.natural_key(str(item["leaf"]).casefold()),
+            ),
+        )
+        + sorted(years, key=lambda item: int(item["value"]))
+        + ovas
+        + movies
+    )
+    # 同名兜底编号，保证切换按钮文字不重复
+    seen: dict[str, int] = {}
+    for item in ordered:
+        label = item["label"]
+        seen[label] = seen.get(label, 0) + 1
+        if seen[label] > 1:
+            item["label"] = f"{label} {seen[label]}"
+    return ordered
+
+
+def _apply_split_fields(
+    scan_work: dict,
+    *,
+    files: list[dict],
+    empty_dirs: list[str],
+    series_title: str,
+    label: str,
+    season_number: int | None,
+    season_index: int,
+) -> dict:
+    base_id = str(scan_work.get("id") or "")
+    title = series_title
+    if label and label.casefold() not in series_title.casefold():
+        title = f"{series_title} {label}"
+    part = dict(scan_work)
+    part["id"] = base_id if season_index == 1 else f"{base_id}#{label}"
+    part["title"] = title
+    part["folder"] = scan_work.get("folder") or scan_work.get("title") or series_title
+    part["files"] = files
+    part["empty_dirs"] = empty_dirs
+    part["series_id"] = base_id
+    part["series_title"] = series_title
+    part["season"] = season_number
+    part["season_label"] = label
+    part["season_index"] = season_index
+    return part
+
+
+def _split_scan_work(scan_work: dict) -> list[dict]:
+    """把扫描到的一个顶层文件夹按季拆成多部作品；拆不开就原样返回。"""
+    files = list(scan_work.get("files") or [])
+    empty_dirs = list(scan_work.get("empty_dirs") or [])
+    series_title = str(scan_work.get("title") or scan_work.get("folder") or "").strip()
+    video_rels = [
+        str(item.get("rel") or "")
+        for item in files
+        if item.get("ext") in VIDEO_EXTS and item.get("rel")
+    ]
+    if len(video_rels) < 2:
+        return [scan_work]
+    base_path = Path(str(scan_work.get("path") or ""))
+    rels_by_prefix: dict[str, list[str]] = {}
+
+    prefixes = _bucket_prefixes(video_rels)
+    if prefixes and len(prefixes) >= 2:
+        entries: list[dict] = []
+        for prefix in prefixes:
+            if prefix:
+                rels = [rel for rel in video_rels if _rel_under(rel, prefix)]
+                leaf = PurePosixPath(prefix).name
+            else:
+                rels = [rel for rel in video_rels if len(PurePosixPath(rel).parts) == 1]
+                leaf = series_title
+            prefix_parts = PurePosixPath(prefix).parts if prefix else ()
+            main_kinds: dict[str, int] = {}
+            for rel in rels:
+                under = PurePosixPath(rel).parts[len(prefix_parts) : -1]
+                if any(_is_extra_dir_name(part) for part in under):
+                    continue
+                kind = media.parse(base_path / rel).kind
+                main_kinds[kind] = main_kinds.get(kind, 0) + 1
+            if not any(kind in _SEASON_MAIN_KINDS for kind in main_kinds):
+                continue
+            marker, value = _bucket_marker(leaf, series_title)
+            entries.append(
+                {
+                    "prefix": prefix,
+                    "leaf": leaf,
+                    "marker": marker,
+                    "value": value,
+                    "kinds": main_kinds,
+                    "clean": _clean_bucket_title(leaf),
+                    "bucket_root": any(
+                        other != prefix and _rel_under(other, prefix)
+                        for other in prefixes
+                    ),
+                }
+            )
+        if len(entries) >= 2:
+            ordered = _classify_buckets(entries, series_title)
+            # 根部文件 / 顶层附属目录（特典、CD、torrent…）都归主季（第一项）
+            main_prefix = ordered[0]["prefix"]
+            buckets = [item["prefix"] for item in ordered]
+            for item in files:
+                rel = str(item.get("rel") or "")
+                chosen = None
+                best_len = -1
+                for prefix in buckets:
+                    if prefix and _rel_under(rel, prefix) and len(prefix) > best_len:
+                        chosen = prefix
+                        best_len = len(prefix)
+                if chosen is None:
+                    chosen = "" if "" in buckets else main_prefix
+                rels_by_prefix.setdefault(chosen, []).append(rel)
+            empty_by_prefix: dict[str, list[str]] = {}
+            for rel in empty_dirs:
+                chosen = None
+                best_len = -1
+                for prefix in buckets:
+                    if prefix and _rel_under(rel, prefix) and len(prefix) > best_len:
+                        chosen = prefix
+                        best_len = len(prefix)
+                if chosen is None:
+                    chosen = "" if "" in buckets else main_prefix
+                empty_by_prefix.setdefault(chosen, []).append(rel)
+            parts: list[dict] = []
+            for index, item in enumerate(ordered, 1):
+                prefix = item["prefix"]
+                wanted = set(rels_by_prefix.get(prefix, []))
+                part_files = [
+                    entry for entry in files if str(entry.get("rel") or "") in wanted
+                ]
+                season_number = (
+                    int(item["value"]) if item["kind"] == "season" and item["value"] else None
+                )
+                parts.append(
+                    _apply_split_fields(
+                        scan_work,
+                        files=part_files,
+                        empty_dirs=empty_by_prefix.get(prefix, []),
+                        series_title=series_title,
+                        label=str(item["label"]),
+                        season_number=season_number,
+                        season_index=index,
+                    )
+                )
+            return parts
+
+    # 同一目录里平放着不同季的文件（S01E01 / S02E01、第1季 / 第2季…）：
+    # 按文件名里的季号拆开，同名字幕 / 音轨跟着对应视频走。
+    season_rels: dict[int, list[str]] = {}
+    for rel in video_rels:
+        path = PurePosixPath(rel)
+        if any(_is_extra_dir_name(part) for part in path.parts[:-1]):
+            continue
+        season = media.parse(base_path / rel).season
+        if not season:
+            marker, value = _bucket_marker(path.stem, series_title)
+            if marker == "season" and value:
+                season = value
+        if season:
+            season_rels.setdefault(int(season), []).append(rel)
+    if len(season_rels) < 2:
+        return [scan_work]
+    ordered_numbers = sorted(season_rels)
+    main_season = ordered_numbers[0]
+    rel_season: dict[str, int] = {}
+    for season, rels in season_rels.items():
+        for rel in rels:
+            rel_season[rel] = season
+    # 每个视频的 stem → 季号，供外挂字幕 / 同名音轨跟随
+    stem_seasons = sorted(
+        (
+            (PurePosixPath(rel).stem.casefold(), season)
+            for rel, season in rel_season.items()
+        ),
+        key=lambda item: -len(item[0]),
+    )
+    files_by_season: dict[int, list[dict]] = {number: [] for number in ordered_numbers}
+    for entry in files:
+        rel = str(entry.get("rel") or "")
+        season = rel_season.get(rel)
+        if season is None:
+            stem = PurePosixPath(rel).stem.casefold()
+            for video_stem, candidate in stem_seasons:
+                if (
+                    stem == video_stem
+                    or stem.startswith(video_stem + ".")
+                    or stem.startswith(video_stem + " ")
+                ):
+                    season = candidate
+                    break
+        if season is None:
+            season = main_season
+        files_by_season[season].append(entry)
+    empty_by_season: dict[int, list[str]] = {number: [] for number in ordered_numbers}
+    for rel in empty_dirs:
+        empty_by_season[main_season].append(rel)
+    parts = []
+    for index, number in enumerate(ordered_numbers, 1):
+        parts.append(
+            _apply_split_fields(
+                scan_work,
+                files=files_by_season[number],
+                empty_dirs=empty_by_season[number],
+                series_title=series_title,
+                label=_season_label_of(number),
+                season_number=number,
+                season_index=index,
+            )
+        )
+    return parts
+
+
+def series_works(library: dict | None, work: dict | None) -> list[dict]:
+    """与 ``work`` 同属一个系列（同一个顶层文件夹拆出的多季）的全部作品，按季排序。
+
+    不是拆分出来的季度作品、或系列里只剩一部时返回空列表，详情页据此决定
+    要不要显示季度切换。
+    """
+    if not isinstance(work, dict) or not isinstance(library, dict):
+        return []
+    series_id = str(work.get("series_id") or "").strip()
+    if not series_id:
+        return []
+    members: list[dict] = []
+    for item in library.get("works") or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("series_id") or "").strip() == series_id:
+            members.append(item)
+    if len(members) < 2:
+        return []
+
+    def _order(item: dict) -> tuple:
+        try:
+            index = int(item.get("season_index") or 0)
+        except (TypeError, ValueError):
+            index = 0
+        return (
+            index if index > 0 else 9999,
+            fs.natural_key(str(item.get("title") or "").casefold()),
+            str(item.get("id") or ""),
+        )
+
+    members.sort(key=_order)
+    return members
 
 
 def build(
@@ -879,13 +1395,24 @@ def build(
     scan_works = scan_result.get("works", [])
     total = len(scan_works)
     for index, scan_work in enumerate(scan_works, 1):
-        _log(log, f"[{index}/{total}] 构建 {scan_work.get('title', '')}")
-        works.append(_build_work(scan_work, old_works.get(scan_work.get("id"))))
+        parts = _split_scan_work(scan_work)
+        if len(parts) > 1:
+            _log(
+                log,
+                f"[{index}/{total}] {scan_work.get('title', '')} 识别到 {len(parts)} 季/部，按季拆分",
+            )
+        for part in parts:
+            _log(log, f"[{index}/{total}] 构建 {part.get('title', '')}")
+            works.append(_build_work(part, old_works.get(part.get("id"))))
 
     cat_order = {CATEGORY_TV: 0, CATEGORY_MOVIE: 1}
     works.sort(
         key=lambda work: (
             cat_order.get(work.get("category"), 9),
+            fs.natural_key(
+                str(work.get("series_title") or work.get("title", "")).casefold()
+            ),
+            int(work.get("season_index") or 0),
             fs.natural_key(str(work.get("title", "")).casefold()),
         )
     )
@@ -906,10 +1433,377 @@ def build(
     return library
 
 
+# ------------------------------------------------------------------ 作品动作（播放 / 搜字幕 / 单部刷新）
+
+
+def work_video_resources(work: dict) -> list[dict]:
+    """作品里的视频资源（保持索引内的排序）。"""
+    if not isinstance(work, dict):
+        return []
+    return [
+        resource
+        for resource in work.get("resources") or []
+        if isinstance(resource, dict)
+        and resource.get("kind") == "video"
+        and resource.get("rel")
+    ]
+
+
+def work_video_paths(work: dict, *, existing_only: bool = True) -> list[Path]:
+    """作品的视频绝对路径；``existing_only`` 时只留磁盘上确实存在的文件。"""
+    raw_root = str(work.get("path") or "").strip() if isinstance(work, dict) else ""
+    if not raw_root:
+        return []
+    root = Path(raw_root)
+    paths: list[Path] = []
+    for resource in work_video_resources(work):
+        path = root / str(resource.get("rel") or "")
+        if existing_only:
+            try:
+                if not path.is_file():
+                    continue
+            except OSError:
+                continue
+        paths.append(path)
+    return paths
+
+
+def _work_video_key(path: Path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _work_video_allowed(work: dict) -> set[str]:
+    """作品自己的视频绝对路径集合（拆分后的季度作品只认自己那一季的文件）。"""
+    raw_root = str(work.get("path") or "").strip() if isinstance(work, dict) else ""
+    if not raw_root:
+        return set()
+    root = Path(raw_root)
+    return {
+        _work_video_key(root / str(resource.get("rel") or ""))
+        for resource in work_video_resources(work)
+    }
+
+
+def _scan_video_groups(
+    root: Path, allowed: set[str] | None = None
+) -> list[subcheck.EpisodeGroup]:
+    """按「MKV剧集字幕检查」的方式给作品目录的视频分组，只留正片 / 剧场版主组。
+
+    纯 NCOP / NCED / SP / 特典组、以及标着 Bonus / SPs / CMs / Live / 原画 等
+    附属内容的目录都会排除；``allowed`` 给出时只看这些视频（多季拆分后每个
+    季度作品只筛自己那一季的文件）。扫描失败时返回空列表。
+    """
+    try:
+        report = subcheck.scan(
+            root,
+            recursive=True,
+            video_exts=VIDEO_EXTS,
+            check_embedded=False,
+            check_external=False,
+        )
+    except OSError:
+        return []
+    groups: list[subcheck.EpisodeGroup] = []
+    for group in report.groups:
+        if not group.episodes:
+            continue
+        if _group_is_extra(group):
+            continue
+        entries = (
+            group.episodes
+            if allowed is None
+            else [
+                entry
+                for entry in group.episodes
+                if _work_video_key(entry.video) in allowed
+            ]
+        )
+        if not entries:
+            continue
+        if any(
+            entry.parsed.kind in (media.KIND_NORMAL, media.KIND_MOVIE)
+            for entry in entries
+        ):
+            groups.append(
+                subcheck.EpisodeGroup(group.title, group.parent, entries)
+            )
+    return groups
+
+
+# 组标题 / 所在目录名里带这些词，说明是续作 / 剧场版 / 外传，不是正传
+_CONTINUATION_TITLE = re.compile(
+    r"(?:^|[\s._\-\[(（])(?:0|2|3|4|ii|iii|iv|s0?[2-9]|s1\d|season\s*[2-9]|"
+    r"第[二三四五六七八九十\d]季|续|续作|外传|番外|剧场版|劇場版|movie|film|ova|ona|"
+    r"特别篇|hen|part\s*\d+|篇)(?=$|[\s._\-\])）])",
+    re.IGNORECASE,
+)
+
+# 附属内容（花絮 / 特典 / 广告 / 演唱会等），不参与正传目标与搜字幕范围
+_EXTRA_TITLE = re.compile(
+    r"(?:^|[\s._\-\[(（])(?:sp|sps|special|specials|bonus|extras?|cm|cms|nc|ncop|nced|"
+    r"op|ed|pv|previews?|menu|menus|live|events?|music|ost|scan|artbook|cd)"
+    r"(?=$|[\s._\-\])）])"
+    r"|特典|映像|预告|花絮|访谈|原画|设定|广告|番宣|台词本?|台本|分镜|絵コンテ",
+    re.IGNORECASE,
+)
+
+
+def _group_label(group: subcheck.EpisodeGroup) -> str:
+    return str(group.title or "").strip() or str(group.parent.name or "")
+
+
+def _group_is_extra(group: subcheck.EpisodeGroup) -> bool:
+    """组名或所在目录是 Bonus / SPs / CMs / Live / 特典 / 原画 等附属内容。"""
+    for text in (_group_label(group), str(group.parent.name or "")):
+        if _EXTRA_TITLE.search(text):
+            return True
+    return False
+
+
+def _group_is_continuation(group: subcheck.EpisodeGroup) -> bool:
+    return bool(_CONTINUATION_TITLE.search(_group_label(group)))
+
+
+# 组名里的年份：同一系列多年份并存时，较早的那一部算正传
+_YEAR_TAG = re.compile(r"(?:^|\D)((?:19|20)\d{2})(?:\D|$)")
+
+
+def _group_year(group: subcheck.EpisodeGroup) -> int:
+    found = _YEAR_TAG.search(_group_label(group))
+    return int(found.group(1)) if found else 0
+
+
+def _rank_video_groups(
+    groups: list[subcheck.EpisodeGroup],
+) -> list[subcheck.EpisodeGroup]:
+    """正传组排前面：含正片集的优先，再看续作 / 剧场版标记、年份、集数与名字。"""
+    return sorted(
+        groups,
+        key=lambda group: (
+            0
+            if any(entry.parsed.kind == media.KIND_NORMAL for entry in group.episodes)
+            else 1,
+            1 if _group_is_continuation(group) else 0,
+            _group_year(group) or 9999,
+            -len(group.episodes),
+            len(_group_label(group)),
+            str(group.parent),
+            group.title,
+        ),
+    )
+
+
+def play_target(work: dict) -> Path | None:
+    """「立即播放」的目标视频：优先正片 / 剧场版，没有时退回其它存在的视频。
+
+    同一作品目录里分开放着多季 / 续作 / 剧场版时（如 ``Steins;Gate S1/`` 与
+    ``Steins;Gate 0/``），只在本作品自己的视频里按「正传优先」挑组，不让
+    续作或别的季度抢走播放目标。
+    """
+    videos = work_video_resources(work)
+    if not videos:
+        return None
+    raw_root = str(work.get("path") or "").strip()
+    if not raw_root:
+        return None
+    root = Path(raw_root)
+    parents = {
+        str(Path(str(resource.get("rel") or "")).parent) for resource in videos
+    }
+    if len(parents) > 1:
+        groups = _scan_video_groups(root, _work_video_allowed(work))
+        if len(groups) > 1:
+            for group in _rank_video_groups(groups):
+                for entry in group.episodes:
+                    try:
+                        if entry.video.is_file():
+                            return entry.video
+                    except OSError:
+                        continue
+    main = [
+        resource
+        for resource in videos
+        if resource.get("type") in (TYPE_EPISODE, TYPE_MOVIE)
+    ]
+    ordered = main + [resource for resource in videos if resource not in main]
+    for resource in ordered:
+        path = root / str(resource.get("rel") or "")
+        try:
+            if path.is_file():
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def subtitle_search_scope(work: dict) -> tuple[str, list[Path]]:
+    """在线搜字幕的范围：(关键词, 视频列表)。
+
+    分组方式与「MKV剧集字幕检查」一致：同一作品目录下按「解析标题 + 父目录」分组，
+    但只看这部作品自己的视频——多季拆分后的每一季只搜自己那一季，不会把续作
+    或别的季度混进范围；纯 NCOP / NCED / SP / 特典组不纳入。包含主视频
+    （``play_target``）的组排最前，提交给 AI 的视频列表带相对目录名。
+
+    关键词优先用系列名（拆分后的季度作品用系列名搜，召回更全，由 AI 按季
+    判断配对），其次 AI 中文标题 → Bangumi 中文名 → 文件夹名 → 原名，都没有
+    时才退回组内文件名解析出的标题，再过一遍 ``subsearch.clean_query``。
+    """
+    if not isinstance(work, dict):
+        return "", []
+    raw_root = str(work.get("path") or "").strip()
+    if not raw_root:
+        return "", []
+    root = Path(raw_root)
+    try:
+        if not root.is_dir():
+            return "", []
+    except OSError:
+        return "", []
+    groups = _scan_video_groups(root, _work_video_allowed(work))
+    if not groups:
+        return "", []
+    target = play_target(work)
+    target_key = str(target).casefold() if target is not None else ""
+
+    def has_target(group: subcheck.EpisodeGroup) -> bool:
+        return bool(target_key) and any(
+            str(entry.video).casefold() == target_key for entry in group.episodes
+        )
+
+    groups = sorted(
+        groups,
+        key=lambda group: (
+            0 if has_target(group) else 1,
+            1 if _group_is_continuation(group) else 0,
+            -len(group.episodes),
+            str(group.parent),
+        ),
+    )
+    videos: list[Path] = []
+    seen: set[str] = set()
+    for group in groups:
+        for entry in group.episodes:
+            key = str(entry.video).casefold()
+            if key in seen:
+                continue
+            try:
+                if not entry.video.is_file():
+                    continue
+            except OSError:
+                continue
+            seen.add(key)
+            videos.append(entry.video)
+    if not videos:
+        return "", []
+    ai = work.get("ai") if isinstance(work.get("ai"), dict) else {}
+    meta = work.get("metadata") if isinstance(work.get("metadata"), dict) else {}
+    title = ""
+    for value in (
+        work.get("series_title"),
+        ai.get("title_zh"),
+        meta.get("name_cn"),
+        work.get("title"),
+        meta.get("name"),
+        ai.get("title_ja"),
+        ai.get("title_romaji"),
+        ai.get("title_en"),
+    ):
+        text = str(value or "").strip()
+        if not text:
+            continue
+        cleaned = subsearch.clean_query(text)
+        if cleaned:
+            title = cleaned
+            break
+    if not title:
+        entry = groups[0].episodes[0]
+        raw_title = str(entry.parsed.title or "").strip() or groups[0].title
+        title = subsearch.clean_query(raw_title)
+    return title, videos
+
+
+def refresh_work(library: dict, work_id: str, *, log: LogFn = None) -> dict | None:
+    """重新扫描并构建索引里的某一部作品。
+
+    在线补齐字幕等只改动作品目录的操作之后调用：只重扫这一部作品的文件夹，
+    更新资源清单 / 外挂字幕 / 统计并写回 ``library``（不落盘，由调用方保存）。
+    保留已有元数据、AI 标题，以及 AI 纠正过的资源类型；作品或目录不存在时返回 None。
+    """
+    if not isinstance(library, dict):
+        return None
+    works = library.get("works")
+    if not isinstance(works, list):
+        return None
+    position = None
+    old_work: dict | None = None
+    for index, item in enumerate(works):
+        if isinstance(item, dict) and str(item.get("id") or "") == str(work_id):
+            position = index
+            old_work = item
+            break
+    if position is None or old_work is None:
+        return None
+    raw_root = str(old_work.get("path") or "").strip()
+    if not raw_root:
+        return None
+    root = Path(raw_root)
+    try:
+        if not root.is_dir():
+            return None
+    except OSError:
+        return None
+    category = (
+        old_work.get("category")
+        if old_work.get("category") in CATEGORY_KEYS
+        else CATEGORY_TV
+    )
+    _log(log, f"刷新作品：{old_work.get('title', '')}")
+    scan_work = _scan_work(root, category)
+    if old_work.get("series_id"):
+        # 多季作品：整目录重扫后再拆一次，只取回当前这一季（按 id 对应）
+        current_id = str(old_work.get("id") or "")
+        split = [
+            part
+            for part in _split_scan_work(scan_work)
+            if str(part.get("id") or "") == current_id
+        ]
+        if not split:
+            return None
+        scan_work = split[0]
+    else:
+        scan_work["id"] = str(old_work.get("id") or scan_work["id"])
+    new_work = _build_work(scan_work, old_work)
+    if isinstance(old_work.get("ai"), dict):
+        new_work["ai"] = copy.deepcopy(old_work["ai"])
+    old_videos = {
+        str(resource.get("rel")): resource
+        for resource in old_work.get("resources") or []
+        if isinstance(resource, dict) and resource.get("kind") == "video"
+    }
+    for resource in new_work.get("resources", []):
+        prev = old_videos.get(str(resource.get("rel")))
+        if (
+            prev is not None
+            and prev.get("type_source") == "ai"
+            and prev.get("type") in _AI_ALLOWED_TYPES
+        ):
+            vtype = prev["type"]
+            resource["type"] = vtype
+            resource["type_label"] = TYPE_LABELS.get(vtype, vtype)
+            resource["type_source"] = "ai"
+            resource["label"] = _label_for(
+                vtype, resource.get("episode"), resource.get("season")
+            )
+    _refresh_work_stats(new_work)
+    works[position] = new_work
+    library["stats"] = _index_stats(library)
+    return new_work
+
+
 # ------------------------------------------------------------------ AI 构建
 
-_AI_SYSTEM_PROMPT = """你是动漫媒体库整理助手。下面是一批作品（每个顶层文件夹算一部），请完成两件事：
-1. 根据作品文件夹名、分类和样例文件名，推断作品的规范标题并给出中文标题、日文原名、罗马音、英文名（不知道的字段留空字符串，不要编造）。
+_AI_SYSTEM_PROMPT = """你是动漫媒体库整理助手。下面是一批作品（每个条目是一部作品；多季番剧已按季拆成多个条目，每个条目只代表其中一季 / 一部，title 已带季名，series_title 与 season_label 会给出所属系列和季名），请完成两件事：
+1. 根据条目给的标题、系列名、季名、分类和样例文件名，推断「这个条目自己」的规范标题并给出中文标题、日文原名、罗马音、英文名（不知道的字段留空字符串，不要编造）。不同季度要按各自那一季的标题填写，不要把第一季的标题套给第二季。
 2. 只对列在 unknown_videos 里的视频资源判断它实际属于哪种资源类型；判不准就保持 unknown_video。
 
 资源类型只能取：episode（正片）、movie（剧场版）、ova（OVA/OAD）、sp（SP/特典）、nc（NCOP/NCED 无字幕片头片尾）、pv（预告/PV）、cm（广告/CM）、menu（菜单）、mini（迷你动画）、remix（Remix）、music（音乐影像/主题歌）、iv（采访）、drama（广播剧）、unknown_video（未知）。
@@ -938,6 +1832,9 @@ def _ai_batch_payload(batch: list[dict]) -> list[dict]:
             "unknown_videos": unknown,
             "sample_names": [r["name"] for r in videos[:3]],
         }
+        if work.get("series_title"):
+            item["series_title"] = str(work.get("series_title") or "")
+            item["season_label"] = str(work.get("season_label") or "")
         hints = work.get("chapter_hints") or []
         if hints:
             item["chapter_hints"] = [h.get("name", "") for h in hints[:12]]
@@ -1001,7 +1898,7 @@ def _ai_enrich(
                 cfg,
                 _AI_SYSTEM_PROMPT,
                 user_prompt,
-                namespace="library-ai-v1",
+                namespace="library-ai-v2",
                 use_cache=True,
             )
         except llm.LlmError as exc:
@@ -1095,6 +1992,8 @@ def work_haystack(work: dict) -> str:
     """把作品里可被搜索的文字拼成一串（全部小写）。"""
     chunks: list[str] = [
         str(work.get("title", "")),
+        str(work.get("series_title", "")),
+        str(work.get("season_label", "")),
         str(work.get("folder", "")),
         str(work.get("category_label", "")),
     ]
@@ -1184,7 +2083,7 @@ def search_works(
 # ------------------------------------------------------------------ 在线元数据（Bangumi）
 
 BANGUMI_API = "https://api.bgm.tv"
-_USER_AGENT = "mx_anime_tool/0.7.1 (personal anime library manager)"
+_USER_AGENT = f"mx_anime_tool/{__version__} (personal anime library manager)"
 _METADATA_MIN_SCORE = 0.55
 _METADATA_STRONG_SCORE = 0.78
 

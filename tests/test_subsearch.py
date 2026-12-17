@@ -7,12 +7,15 @@
 from __future__ import annotations
 
 import io
+import json
+import re
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
-from minxi.core import subsearch, torrent
+from minxi.core import llm, match, subsearch, torrent
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -360,6 +363,24 @@ class TestGrab(unittest.TestCase):
             self.assertEqual(result.placed, [])
             self.assertTrue(any("第 09 集" in reason for _path, reason in result.skipped))
 
+    def test_zip_places_movie_subtitle_beside_single_movie(self) -> None:
+        archive = zip_bytes({"[Group][Movie][简].ass": "[Script Info]\n"})
+        fetch = FakeFetch({"/download/": archive})
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            video = folder / "[Group][Movie][1080P].mp4"
+            video.write_bytes(b"fake movie")
+            result = subsearch.grab(
+                self.hit_for("https://assrt.net/download/9/pack.zip"),
+                dest_dir=folder / "cache",
+                videos=[video],
+                fetch=fetch,
+            )
+            self.assertEqual(len(result.placed), 1, result.skipped)
+            target = result.placed[0][1]
+            self.assertEqual(target, video.with_name("[Group][Movie][1080P].sc.ass"))
+            self.assertTrue(target.exists())
+
     def test_torrent_reports_subtitle_count(self) -> None:
         info = {
             b"name": b"Show",
@@ -405,6 +426,140 @@ class TestGrab(unittest.TestCase):
             )
             self.assertEqual(len(result.files), 1)
             self.assertTrue((folder / "one.ass").exists())
+
+    # ------------------------------------------------------------------ AI 补齐
+
+    def fake_llm(self, pair_data: dict, verify_data: dict | None = None):
+        """返回 (假 _post, 调用记录)。系统提示含「复核员」的是第二轮复核。"""
+        calls: list[tuple[str, str]] = []
+
+        def post(_cfg, payload):
+            system = payload["messages"][0]["content"]
+            user = payload["messages"][1]["content"]
+            calls.append((system, user))
+            data = (
+                verify_data if "复核员" in system else pair_data
+            ) or {"results": []}
+            return {"choices": [{"message": {"content": json.dumps(data, ensure_ascii=False)}}]}
+
+        return post, calls
+
+    def test_ai_grab_pairs_by_ai_without_episode_rules(self) -> None:
+        # 字幕名里没有可解析集号：规则匹配会全部放弃，AI 靠理解完成配对
+        archive = zip_bytes({"神秘A.ass": "a", "神秘B.ass": "b"})
+        fetch = FakeFetch({"/download/": archive})
+        post, calls = self.fake_llm(
+            {
+                "pairs": [
+                    {"sub": 1, "video": 1, "confidence": "high", "reason": "同作品第1集"},
+                    {"sub": 2, "video": 2, "confidence": "high", "reason": "同作品第2集"},
+                ]
+            },
+            {
+                "results": [
+                    {"id": 1, "verdict": "keep", "reason": "一致"},
+                    {"id": 2, "verdict": "keep", "reason": "一致"},
+                ]
+            },
+        )
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            llm, "_post", side_effect=post
+        ), mock.patch.object(llm, "_cache_dir", return_value=Path(temp) / "llm"):
+            folder = Path(temp)
+            videos = self.make_videos(folder)
+            result = subsearch.grab(
+                self.hit_for("https://assrt.net/download/20/pack.zip"),
+                dest_dir=folder / "cache",
+                videos=videos,
+                fetch=fetch,
+                ai_cfg=llm.LlmConfig(api_key="k"),
+                work_title="某番",
+            )
+            self.assertTrue(result.ai)
+            self.assertEqual(result.error, "")
+            self.assertEqual(len(result.placed), 2)
+            self.assertEqual(
+                {target.name for _src, target in result.placed},
+                {"[Group] Show - 01 [1080p].ass", "[Group] Show - 02 [1080p].ass"},
+            )
+            self.assertEqual(len(calls), 2)  # 配对 + 复核
+            pair_user = next(user for system, user in calls if "复核员" not in system)
+            self.assertIn("本次目标作品：某番", pair_user)
+            self.assertIn("神秘A.ass", pair_user)
+            self.assertIn("AI 高置信配对 2 条", result.note)
+
+    def test_ai_grab_rejects_cross_work_and_never_falls_back_to_rules(self) -> None:
+        # 规则匹配只看集号会把 Steins;Gate(2011) 第 1 集配到 Steins;Gate 0 第 1 集
+        archive = zip_bytes({"Steins;Gate 2011 EP01.ass": "wrong"})
+        fetch = FakeFetch({"/download/": archive})
+        post, _calls = self.fake_llm(
+            {"pairs": [{"sub": 1, "video": 1, "confidence": "high", "reason": "都是第1集"}]},
+            {
+                "results": [
+                    {"id": 1, "verdict": "reject", "reason": "Steins;Gate 0 不是 Steins;Gate"}
+                ]
+            },
+        )
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            llm, "_post", side_effect=post
+        ), mock.patch.object(llm, "_cache_dir", return_value=Path(temp) / "llm"):
+            folder = Path(temp)
+            video = folder / "[Seed-Raws] Steins;Gate 0 [01][BD 1280x720 AVC AAC].mp4"
+            video.write_bytes(b"fake")
+            # 先确认规则匹配确实会错配，证明后面的「不写入」不是规则本来就配不上
+            self.assertEqual(
+                len(match.match([Path("Steins;Gate 2011 EP01.ass")], [video]).pairs), 1
+            )
+            result = subsearch.grab(
+                self.hit_for("https://assrt.net/download/21/pack.zip"),
+                dest_dir=folder / "cache",
+                videos=[video],
+                fetch=fetch,
+                ai_cfg=llm.LlmConfig(api_key="k"),
+                work_title="命运石之门",
+            )
+            self.assertTrue(result.ai)
+            self.assertEqual(result.placed, [])
+            self.assertTrue(any("复核未通过" in reason for _p, reason in result.skipped))
+            self.assertFalse(any(path.suffix == ".ass" for path in folder.iterdir()))
+            self.assertFalse(any(folder.glob("*.sc.ass")))
+
+    def test_ai_grab_fails_closed_when_llm_errors(self) -> None:
+        archive = zip_bytes({"[Group][Show][01][简].ass": "x"})
+        fetch = FakeFetch({"/download/": archive})
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            llm, "_post", side_effect=llm.LlmError("网络不可达")
+        ), mock.patch.object(llm, "_cache_dir", return_value=Path(temp) / "llm"):
+            folder = Path(temp)
+            videos = self.make_videos(folder)
+            result = subsearch.grab(
+                self.hit_for("https://assrt.net/download/22/pack.zip"),
+                dest_dir=folder / "cache",
+                videos=videos,
+                fetch=fetch,
+                ai_cfg=llm.LlmConfig(api_key="k"),
+            )
+            self.assertTrue(result.ai)
+            self.assertIn("AI 配对失败：网络不可达", result.error)
+            self.assertEqual(result.placed, [])
+            self.assertFalse(result.ok)
+            self.assertFalse(any(path.suffix == ".ass" for path in folder.iterdir()))
+
+    def test_ai_grab_requires_configured_service(self) -> None:
+        fetch = FakeFetch({})
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            videos = self.make_videos(folder)
+            with self.assertRaises(subsearch.SearchError) as ctx:
+                subsearch.grab(
+                    self.hit_for("https://assrt.net/download/23/pack.zip"),
+                    dest_dir=folder / "cache",
+                    videos=videos,
+                    fetch=fetch,
+                    ai_cfg=llm.LlmConfig(api_key=""),
+                )
+            self.assertIn("尚未配置 AI 服务", str(ctx.exception))
+            self.assertEqual(fetch.calls, [])  # 没配置时连下载都不做
 
 
 class TestHelpers(unittest.TestCase):
@@ -544,6 +699,78 @@ class TestNestedAndSets(unittest.TestCase):
         self.assertLessEqual(len(lines), 1 + subsearch.SHOW_PLACED + 1 + subsearch.SHOW_SKIPPED + 1)
         self.assertTrue(any("另有 12 集" in line for line in lines))
         self.assertTrue(any("另有 12 个跳过" in line for line in lines))
+
+    def test_ai_set_choice_uses_ai_score_not_episode_rules(self) -> None:
+        # 「规则匹配」这套按集号规则能配上 2 集；「AI确认」这套文件名没有集号，
+        # 规则配不上。AI 同时理解两套后应选「AI确认」。
+        rule_pack = zip_bytes(
+            {
+                "[Group][Show][01][简].ass": "a",
+                "[Group][Show][02][简].ass": "b",
+            }
+        )
+        ai_pack = zip_bytes(
+            {
+                "神秘一[简].ass": "a",
+                "神秘一[繁].ass": "b",
+                "神秘二[简].ass": "c",
+                "神秘二[繁].ass": "d",
+            }
+        )
+        archive = zip_bytes({"规则匹配.zip": rule_pack, "AI确认.zip": ai_pack})
+        fetch = FakeFetch({"/download/": archive})
+
+        def post(_cfg, payload):
+            system = payload["messages"][0]["content"]
+            user = payload["messages"][1]["content"]
+            if "复核员" in system:
+                count = sum(
+                    1 for line in user.splitlines() if re.match(r"^\d+\. 字幕：", line)
+                )
+                data = {"results": [{"id": i, "verdict": "keep"} for i in range(1, count + 1)]}
+            elif "神秘" in user:
+                data = {
+                    "pairs": [
+                        {"sub": 1, "video": 1, "confidence": "high", "reason": "第1集简"},
+                        {"sub": 2, "video": 1, "confidence": "high", "reason": "第1集繁"},
+                        {"sub": 3, "video": 2, "confidence": "high", "reason": "第2集简"},
+                        {"sub": 4, "video": 2, "confidence": "high", "reason": "第2集繁"},
+                    ]
+                }
+            else:
+                data = {
+                    "pairs": [],
+                    "unmatched": [
+                        {"sub": 1, "reason": "不确定"},
+                        {"sub": 2, "reason": "不确定"},
+                    ],
+                }
+            return {"choices": [{"message": {"content": json.dumps(data, ensure_ascii=False)}}]}
+
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(
+            llm, "_post", side_effect=post
+        ), mock.patch.object(llm, "_cache_dir", return_value=Path(temp) / "llm"):
+            folder = Path(temp)
+            videos = self.make_videos(folder)
+            result = subsearch.grab(
+                self.hit_for("https://assrt.net/download/24/pack.zip"),
+                dest_dir=folder / "cache",
+                videos=videos,
+                fetch=fetch,
+                ai_cfg=llm.LlmConfig(api_key="k"),
+                work_title="神秘番",
+            )
+            self.assertEqual(result.chosen, "AI确认")
+            self.assertEqual(len(result.placed), 4)
+            self.assertEqual(
+                {target.name for _src, target in result.placed},
+                {
+                    "[Group] Show - 01 [1080p].sc.ass",
+                    "[Group] Show - 01 [1080p].tc.ass",
+                    "[Group] Show - 02 [1080p].sc.ass",
+                    "[Group] Show - 02 [1080p].tc.ass",
+                },
+            )
 
 
 if __name__ == "__main__":

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from .. import __version__, app
 from ..cli.main import run as run_command
 from ..core import config as config_mod
+from ..core import library as library_mod
 from . import theme
 from .ainame_view import AiRenameView
 from .anime_view import AnimeView
@@ -41,10 +42,12 @@ from .console import ConsoleWidget
 from .library_cards import WarehouseView
 from .library_detail import WorkDetailPanel
 from .library_view import LibraryView
+from .player_view import PlayerView
 from .rename_view import RenameView
 from .settings_view import SettingsView
 from .split_view import SplitView
 from .subcheck_view import SubcheckView
+from .subsearch_dialog import open_dialog
 from .widgets import GripSplitter, IconRail, RunPanel, TopBar
 
 # key -> (面包屑序号, 标题)
@@ -57,6 +60,7 @@ TOOL_CRUMBS: dict[str, tuple[str, str]] = {
     "anime": ("06", "动漫番剧搜索下载"),
     "library": ("07", "动漫管理"),
     "warehouse": ("08", "动漫仓库"),
+    "player": ("09", "视频播放器"),
     "settings": ("", "设置"),
 }
 
@@ -103,6 +107,7 @@ class MainWindow(QMainWindow):
         self.library_view.settings_requested.connect(self._open_settings)
         self.warehouse_view = WarehouseView(self.console, self.cfg, self)
         self.warehouse_view.open_in_library.connect(self._open_library_work)
+        self.player_view = PlayerView(self.console, self.cfg, self)
         self.settings_view = SettingsView(
             self.cfg, self.console, self, active_scale=self._active_scale
         )
@@ -118,6 +123,7 @@ class MainWindow(QMainWindow):
             self.anime_view,
             self.library_view,
             self.warehouse_view,
+            self.player_view,
             self.settings_view,
         )
         for page in self._views:
@@ -164,6 +170,9 @@ class MainWindow(QMainWindow):
         self.detail_panel.open_dir_requested.connect(self.warehouse_view.open_path)
         self.detail_panel.edit_meta_requested.connect(self.warehouse_view.edit_metadata)
         self.detail_panel.open_in_library_requested.connect(self._open_library_work)
+        self.detail_panel.play_requested.connect(self._play_warehouse_work)
+        self.detail_panel.search_sub_requested.connect(self._search_warehouse_subtitles)
+        self.detail_panel.season_requested.connect(self._switch_warehouse_season)
 
         # ---------------- 内容区 + 终端坞：可拖动调宽 ----------------
         self.body_split = GripSplitter(Qt.Orientation.Horizontal, self)
@@ -383,6 +392,7 @@ class MainWindow(QMainWindow):
             "anime": self.anime_view,
             "library": self.library_view,
             "warehouse": self.warehouse_view,
+            "player": self.player_view,
             "settings": self.settings_view,
         }
         page = pages.get(key)
@@ -391,6 +401,12 @@ class MainWindow(QMainWindow):
         # 离开设置页时若有未保存的改动，先自动保存再切换
         if key != "settings" and self.stack.currentWidget() is self.settings_view:
             self.settings_view.autosave_on_leave()
+        # 离开播放器页时暂停播放，避免切到别的工具后声音还在背后响
+        if (
+            key != "player"
+            and self.stack.currentWidget() is getattr(self, "player_view", None)
+        ):
+            self.player_view.pause_playback()
         # 切页时立即收起作品详情抽屉（不播动效）；回到仓库页后单击卡片可再次滑入
         panel = getattr(self, "detail_panel", None)
         if panel is not None:
@@ -424,6 +440,58 @@ class MainWindow(QMainWindow):
         """动漫仓库双击 / 右键「查看资源明细」→ 切到动漫管理页并选中该作品。"""
         self._on_tool("library")
         self.library_view.focus_work(work_id)
+
+    def _play_warehouse_work(self, work_id: str) -> None:
+        """详情页「立即播放」：切到内置播放器并打开这部作品的正片。"""
+        work = self.warehouse_view.work(work_id)
+        if work is None:
+            self.console.write("播放失败：作品不在当前索引里。", "warn")
+            return
+        target = library_mod.play_target(work)
+        if target is None:
+            self.console.write("这部作品下没有可播放的视频文件。", "warn")
+            return
+        self._on_tool("player")
+        self.player_view.open_video(target)
+
+    def _search_warehouse_subtitles(self, work_id: str) -> None:
+        """详情页「搜索字幕」：按 MKV剧集字幕检查 的分组与在线搜索流程补齐字幕。"""
+        work = self.warehouse_view.work(work_id)
+        if work is None:
+            self.console.write("搜索字幕失败：作品不在当前索引里。", "warn")
+            return
+        title, videos = library_mod.subtitle_search_scope(work)
+        if not videos:
+            self.console.write("这部作品下没有可补字幕的视频文件。", "warn")
+            return
+        self.console.write(
+            f"在线搜字幕：{title or '（未识别作品名）'}（{len(videos)} 个视频）", "cmd"
+        )
+        changed = False
+
+        def on_changed() -> None:
+            nonlocal changed
+            changed = True
+
+        open_dialog(self, title, videos, self.console, self.cfg, on_changed)
+        if not changed:
+            return
+        self.console.write("字幕已写入视频目录，正在重扫这部作品并写回索引…", "info")
+        updated = self.warehouse_view.refresh_work(work_id)
+        if updated is not None:
+            self.console.write(f"索引已刷新：{updated.get('title', '')}", "ok")
+            if self.detail_panel.is_showing():
+                self._on_warehouse_work_selected(work_id)
+
+    def _switch_warehouse_season(self, work_id: str) -> None:
+        """详情页季度切换：同步选中对应季度的卡片并把详情换成那一季。"""
+        work = self.warehouse_view.work(work_id)
+        if work is None:
+            return
+        self.warehouse_view.select_work(work_id)
+        self.detail_panel.present(
+            work, self.warehouse_view.index_path(), self.warehouse_view.library()
+        )
 
     def _on_warehouse_work_selected(self, work_id: str) -> None:
         work = self.warehouse_view.work(work_id)
@@ -481,6 +549,10 @@ class MainWindow(QMainWindow):
         try:
             self.anime_view.shutdown()
         except Exception:  # noqa: BLE001 - 退出时别因为下载线程卡住关窗
+            pass
+        try:
+            self.player_view.shutdown()
+        except Exception:  # noqa: BLE001 - 退出时别被播放器卡住关窗
             pass
         try:
             self.cfg.save()

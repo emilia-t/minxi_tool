@@ -16,9 +16,10 @@ from pathlib import Path
 
 from . import textio
 
-# 00:00:01,000 --> 00:00:03,500   （SRT 用逗号，VTT 用点）
+# 00:00:01,000 --> 00:00:03,500   （SRT 用逗号，VTT 用点；VTT 还允许省略小时 MM:SS.mmm）
+_TIME_TOKEN = r"(?:\d{1,3}:)?\d{1,2}:\d{2}[,.]\d{1,3}"
 _TIME = re.compile(
-    r"^\s*(\d{1,3}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,3}:\d{2}:\d{2}[,.]\d{1,3})\s*(.*)$"
+    rf"^\s*({_TIME_TOKEN})\s*-->\s*({_TIME_TOKEN})\s*(.*)$"
 )
 _TIMESTAMP = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})$")
 

@@ -1,4 +1,4 @@
-"""在线搜字幕对话框：搜 → 选 → 下载并补齐。
+"""在线搜字幕对话框：搜 → 选 → 下载字幕并 AI 补齐。
 
 对话框只负责「让用户挑一条」，真正的下载、解压、配对、改名都在
 ``core.subsearch.grab()`` 里。这样命令行和界面用的是同一套逻辑，
@@ -6,7 +6,9 @@
 
 两类来源的动作不一样，所以按钮跟着选中行走：
 
-* 伪射手给的是字幕文件包 → 「下载并补齐」：解压后按集号改名放进视频目录。
+* 伪射手给的是字幕文件包 → 「下载字幕并AI补齐」：解压后把每个字幕文件
+  名与本地视频名交给 AI 理解对应关系（高置信 + 复核通过才写入），
+  不靠集号规则硬配，宁可不补也不写错。
 * 动漫花园给的是种子 → 「保存种子并交给 BT」：存下 .torrent 再交给系统
   关联的客户端（一般是比特彗星），顺便把种子里到底有几个 .ass 读出来。
 """
@@ -34,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import config as config_mod
+from ..core import llm
 from ..core import subsearch
 from . import theme
 from .console import ConsoleWidget
@@ -117,9 +120,11 @@ class SubsearchDialog(QDialog):
         source_row.addWidget(self.overwrite)
 
         self.scope = QLabel(
-            f"补齐范围：这组共 {len(self.videos)} 个视频，只有集号对得上的才会写入",
+            f"补齐范围：本次共 {len(self.videos)} 个视频；AI 逐条判断字幕与视频是否同作品同季同集"
+            "（多季 / 续作 / 剧场版并存时按作品身份区分），只有高置信且复核通过的才写入，拿不准的不补",
             self,
         )
+        self.scope.setWordWrap(True)
         self.scope.setProperty("role", "hint")
 
         # --- 结果表 ---
@@ -147,8 +152,11 @@ class SubsearchDialog(QDialog):
         header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         # --- 底部动作 ---
-        self.grab_btn = QPushButton("下载并补齐", self)
-        self.grab_btn.setToolTip("下载字幕包，解压后改名成「视频名.语言.ass」放到视频旁边")
+        self.grab_btn = QPushButton("下载字幕并AI补齐", self)
+        self.grab_btn.setToolTip(
+            "下载字幕包，解压后由 AI 理解每个字幕与本地视频的对应关系；"
+            "两轮确认（高置信 + 复核通过）且本地校验一致才改名写入，宁可不补也不写错"
+        )
         self.grab_btn.setEnabled(False)
         self.grab_btn.clicked.connect(self.grab_selected)
 
@@ -254,7 +262,7 @@ class SubsearchDialog(QDialog):
             )
             return
         self.status.setText(
-            f"共 {len(self._hits)} 条。选一条后：伪射手点「下载并补齐」，动漫花园点「保存种子并交给 BT」。"
+            f"共 {len(self._hits)} 条。选一条后：伪射手点「下载字幕并AI补齐」，动漫花园点「保存种子并交给 BT」。"
         )
         self.table.selectRow(0)
 
@@ -306,6 +314,25 @@ class SubsearchDialog(QDialog):
             return
         QDesktopServices.openUrl(QUrl(hit.page))
 
+    def _llm_config(self) -> llm.LlmConfig:
+        return llm.LlmConfig(
+            base_url=self.cfg.llm_base_url,
+            model=self.cfg.llm_model,
+            api_key=llm.resolve_key(self.cfg.llm_api_key),
+            timeout=180,
+            max_items=self.cfg.llm_max_items,
+        )
+
+    def _check_ai_ready(self) -> llm.LlmConfig | None:
+        """AI 补齐必须已配置在线 AI 服务；缺配置时直接提示，不下载也不回退规则。"""
+        ai_cfg = self._llm_config()
+        if not ai_cfg.ready:
+            message = "尚未配置 AI 服务：请先到「设置 → 在线 AI 服务」填写接口地址、模型与 API Key。"
+            self.status.setText(message)
+            self.console.write(f"AI 补齐失败：{message}", "warn")
+            return None
+        return ai_cfg
+
     def grab_selected(self) -> None:
         if self._busy:
             return
@@ -314,6 +341,11 @@ class SubsearchDialog(QDialog):
             return
         cache = subsearch.cache_dir(config_mod.app_dir())
         overwrite = self.overwrite.isChecked()
+        ai_cfg = None
+        if hit.provider == subsearch.PROVIDER_ASSRT:
+            ai_cfg = self._check_ai_ready()
+            if ai_cfg is None:
+                return
 
         if self._last_hit is not hit:
             # 换了另一条结果：上一套留下的文件不归这次管，别去删
@@ -323,18 +355,25 @@ class SubsearchDialog(QDialog):
 
         self._remember()
         self._set_busy(True)
-        self.status.setText(
-            "正在下载…（字幕包通常几 MB，动漫花园的种子很小）"
-        )
+        if hit.provider == subsearch.PROVIDER_ASSRT:
+            self.status.setText("正在下载并用 AI 逐条核对字幕与视频…（字幕包通常几 MB，AI 判断需几秒）")
+        else:
+            self.status.setText("正在下载…（动漫花园的种子很小）")
         self.console.write(f"下载：{hit.provider_label} · {hit.title}", "info")
 
         videos = self.videos
+        work_title = self.keyword.text().strip()
         if hit.provider == subsearch.PROVIDER_DMHY:
             self.status.setText("正在保存种子…")
 
         def work():
             return subsearch.grab(
-                hit, dest_dir=cache, videos=videos, overwrite=overwrite
+                hit,
+                dest_dir=cache,
+                videos=videos,
+                overwrite=overwrite,
+                ai_cfg=ai_cfg,
+                work_title=work_title,
             )
 
         self._start_task(work, self._on_grabbed)
@@ -342,7 +381,11 @@ class SubsearchDialog(QDialog):
     def _on_grabbed(self, result: subsearch.GrabResult) -> None:
         self._set_busy(False)
         for line in result.describe().splitlines():
-            self.console.write(line, "ok" if result.ok else "warn")
+            self.console.write(line, "error" if result.error else ("ok" if result.ok else "warn"))
+
+        if result.error:
+            self.status.setText(f"失败：{result.error}")
+            return
 
         if result.placed:
             self._cleanup_previous([target for _source, target in result.placed])
@@ -365,9 +408,11 @@ class SubsearchDialog(QDialog):
 
         if result.placed:
             self.changed.emit()
-            self.status.setText(f"已补齐 {len(result.placed)} 集，表格会重新检查一遍")
+            self.status.setText(f"AI 已确认并补齐 {len(result.placed)} 集，表格会重新检查一遍")
         elif result.files:
-            self.status.setText(f"下载了 {len(result.files)} 个字幕，但没有集号能对上")
+            self.status.setText(
+                f"下载了 {len(result.files)} 个字幕，AI 没有高置信确认可补齐的集（全部未写入）"
+            )
         else:
             self.status.setText(result.note or "没有可用的字幕")
 
@@ -405,16 +450,26 @@ class SubsearchDialog(QDialog):
         hit = self._last_hit
         if hit is None or self._busy:
             return
+        ai_cfg = self._check_ai_ready()
+        if ai_cfg is None:
+            return
         cache = subsearch.cache_dir(config_mod.app_dir())
         videos = self.videos
+        work_title = self.keyword.text().strip()
         self._set_busy(True)
-        self.console.write(f"改用「{prefer}」这套字幕重新补齐", "cmd")
-        self.status.setText(f"正在用「{prefer}」重新补齐…（压缩包已下载，不用再下）")
+        self.console.write(f"改用「{prefer}」这套字幕重新交给 AI 核对补齐", "cmd")
+        self.status.setText(f"正在用「{prefer}」重新让 AI 核对…（压缩包已下载，不用再下）")
 
         def work():
             # 换套时强制覆盖：上一套写下的同名文件要换成这一套的内容
             return subsearch.grab(
-                hit, dest_dir=cache, videos=videos, overwrite=True, prefer_set=prefer
+                hit,
+                dest_dir=cache,
+                videos=videos,
+                overwrite=True,
+                prefer_set=prefer,
+                ai_cfg=ai_cfg,
+                work_title=work_title,
             )
 
         self._start_task(work, self._on_grabbed)

@@ -1,11 +1,12 @@
 @echo off
-REM Rebuild the bundled runtime (portable Python + PySide6). Needs internet.
+REM Rebuild the bundled runtime (portable Python + PySide6 with QtMultimedia). Needs internet.
 REM Usage: double-click, or run  setup-runtime.bat  from cmd.
 setlocal
 cd /d "%~dp0"
 
 set "VER=3.13.12"
-set "PKG=PySide6-Essentials==6.12.1"
+REM QtMultimedia only ships in PySide6-Addons, so install the full PySide6 meta package.
+set "PKG=PySide6==6.12.1"
 
 if exist "runtime\python.exe" (
     echo [setup] runtime already exists.

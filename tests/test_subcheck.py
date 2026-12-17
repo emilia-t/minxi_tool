@@ -218,6 +218,21 @@ class TestGrouping(_Base):
         report = subcheck.scan(self.root, recursive=True)
         self.assertEqual(report.total, 2)
 
+    def test_hash_tag_episodes_share_one_group(self) -> None:
+        # 异域-11番小队 一类发布：[组][作品名 2009][01][BDRIP][720P][X264-10bit_AAC][CRC32]
+        # CRC 块不能被当成标题，否则 28 集会被拆成 28 个「1 集的作品」
+        for ep, crc in ((1, "1BF88527"), (2, "62EB2A1A"), (3, "0A443004")):
+            path = self.root / (
+                f"[YYDM-11FANS][Suzumiya Haruhi no Yuuutsu 2009][{ep:02d}]"
+                f"[BDRIP][720P][X264-10bit_AAC][{crc}].mp4"
+            )
+            path.write_bytes(b"fake container")
+        report = subcheck.scan(self.root, video_exts=(".mp4",), check_embedded=False)
+        self.assertEqual(len(report.groups), 1)
+        group = report.groups[0]
+        self.assertEqual(group.title, "Suzumiya Haruhi no Yuuutsu 2009")
+        self.assertEqual([e.episode_label for e in group.episodes], ["01", "02", "03"])
+
     def test_missing_directory(self) -> None:
         report = subcheck.scan(self.root / "nope")
         self.assertTrue(report.missing_root)

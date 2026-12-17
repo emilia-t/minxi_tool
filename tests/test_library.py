@@ -272,6 +272,341 @@ class TestLocalBuild(LibraryTestBase):
         self.assertEqual(rebuilt["works"][0]["metadata"]["id"], 7)
         self.assertTrue(rebuilt["works"][0]["metadata"]["manual"])
 
+    def test_rebuild_keeps_first_season_metadata_after_split(self) -> None:
+        base = self.tv / "重建分季"
+        _touch(base / "第一季" / "[G] Rebuild [01][BD].mkv", b"v")
+        _touch(base / "第二季" / "[G] Rebuild [01][BD].mkv", b"v")
+        scan_result = library.scan(str(self.tv), str(self.movie))
+        old = library.build(scan_result, mode="local")
+        first = next(w for w in old["works"] if w["season_label"] == "第一季")
+        first["metadata"] = {"id": 11, "name_cn": "重建分季 第一季", "manual": True}
+        rebuilt = library.build(scan_result, mode="local", existing=old)
+        series = [w for w in rebuilt["works"] if w.get("series_id")]
+        self.assertEqual([w["season_label"] for w in series], ["第一季", "第二季"])
+        self.assertEqual(series[0]["metadata"]["id"], 11)
+        self.assertIsNone(series[1]["metadata"])
+
+
+class TestWorkActions(LibraryTestBase):
+    def _make_work(self, folder: str = "异世界舅舅") -> tuple[dict, Path]:
+        work_dir = self.tv / folder
+        _touch(work_dir / "[DBD] Isekai Ojisan [01][1080P].mp4", b"v1")
+        _touch(work_dir / "[DBD] Isekai Ojisan [02][1080P].mp4", b"v2")
+        _touch(work_dir / "PV" / "[DBD] Isekai Ojisan [PV01][1080P].mp4", b"pv")
+        scan_result = library.scan(str(self.tv), str(self.movie))
+        idx = library.build(scan_result, mode="local")
+        return idx, work_dir
+
+    def test_play_target_prefers_main_video_and_skips_missing(self) -> None:
+        idx, work_dir = self._make_work()
+        work = idx["works"][0]
+        ep1 = work_dir / "[DBD] Isekai Ojisan [01][1080P].mp4"
+        ep2 = work_dir / "[DBD] Isekai Ojisan [02][1080P].mp4"
+        pv = work_dir / "PV" / "[DBD] Isekai Ojisan [PV01][1080P].mp4"
+        self.assertEqual(library.play_target(work), ep1)
+        self.assertEqual(library.work_video_paths(work), [ep1, ep2, pv])
+        self.assertTrue(all(p.is_file() for p in library.work_video_paths(work)))
+
+        # 正片文件被删掉后自动换到下一集存在的正片，不拿 PV 充数
+        ep1.unlink()
+        self.assertEqual(library.play_target(work), ep2)
+        ep2.unlink()
+        self.assertEqual(library.play_target(work), pv)
+        pv.unlink()
+        self.assertIsNone(library.play_target(work))
+        self.assertEqual(library.work_video_paths(work), [])
+
+    def test_subtitle_search_scope_matches_subcheck_grouping(self) -> None:
+        idx, work_dir = self._make_work()
+        work = idx["works"][0]
+        title, videos = library.subtitle_search_scope(work)
+        self.assertEqual(title, "异世界舅舅")
+        self.assertEqual(
+            videos,
+            [
+                work_dir / "[DBD] Isekai Ojisan [01][1080P].mp4",
+                work_dir / "[DBD] Isekai Ojisan [02][1080P].mp4",
+            ],
+        )
+        # 有 AI 中文标题 / Bangumi 中文名时优先用它们
+        ai_work = dict(work, ai={"title_zh": "异世界舅舅 中文标题"})
+        self.assertEqual(library.subtitle_search_scope(ai_work)[0], "异世界舅舅 中文标题")
+        meta_work = dict(work, metadata={"name_cn": "异世界舅舅（元数据）", "name": "Isekai"})
+        self.assertEqual(library.subtitle_search_scope(meta_work)[0], "异世界舅舅（元数据）")
+        # 没有视频的作品 / 不存在的目录不抛异常
+        self.assertEqual(library.subtitle_search_scope({"path": "", "resources": []}), ("", []))
+        self.assertEqual(
+            library.subtitle_search_scope({"path": str(self.tmp / "没有"), "resources": []}),
+            ("", []),
+        )
+
+    def test_subtitle_search_scope_keeps_crc_named_episodes_together(self) -> None:
+        # 真实样本（异域-11番小队 2009 版凉宫春日）：文件名末尾带 CRC32 校验码
+        folder = self.tv / "凉宫春日的忧郁"
+        names = []
+        for ep, crc in ((1, "1BF88527"), (2, "62EB2A1A"), (3, "0A443004")):
+            name = (
+                f"[YYDM-11FANS][Suzumiya Haruhi no Yuuutsu 2009][{ep:02d}]"
+                f"[BDRIP][720P][X264-10bit_AAC][{crc}].mp4"
+            )
+            _touch(folder / name, b"v")
+            names.append(folder / name)
+        idx = library.build(library.scan(str(self.tv), str(self.movie)), mode="local")
+        work = next(w for w in idx["works"] if w["path"].endswith("凉宫春日的忧郁"))
+        title, videos = library.subtitle_search_scope(work)
+        self.assertEqual(title, "凉宫春日的忧郁")
+        self.assertEqual(sorted(videos), sorted(names), "28 集都要进搜字幕范围，不能只拿到 1 集")
+
+    def test_multi_season_folder_splits_into_separate_works(self) -> None:
+        # 真实结构：一个作品文件夹里分放着正传 S1、续作 0、剧场版和特典
+        base = self.tv / "命运石之门"
+        s1 = base / "Steins;Gate S1"
+        zero = base / "Steins;Gate 0"
+        movie = base / "Steins;Gate The Movie"
+        extra = base / "特典"
+        s1_videos = [
+            _touch(s1 / f"[Seed-Raws] Steins;Gate S1 [{ep:02d}][BD 1280x720 AVC AAC].mp4", b"v")
+            for ep in (1, 2, 3)
+        ]
+        s1_videos.append(
+            _touch(s1 / "[Seed-Raws] Steins;Gate S1 [23][β][BD 1280x720 AVC AAC].mp4", b"v")
+        )
+        s1_videos.append(
+            _touch(s1 / "[Seed-Raws] Steins;Gate S1 [25][SP][BD 1280x720 AVC AAC].mp4", b"v")
+        )
+        zero_videos = [
+            _touch(
+                zero / f"[Seed-Raws] Steins;Gate 0 [{ep:02d}][BD 1280x720 AVC AAC].mp4", b"v"
+            )
+            for ep in (1, 2, 3)
+        ]
+        movie_video = _touch(
+            movie
+            / "[Seed-Raws] Steins;Gate The Movie Fuka Ryouiki no Deja vu [BD 1280x720 AVC AACx2][2.0+5.1].mp4",
+            b"v",
+        )
+        _touch(extra / "[Seed-Raws] Steins;Gate 0 [NCED][01][BD 1280x720 AVC AAC].mp4", b"v")
+        _touch(extra / "[Seed-Raws] Steins;Gate S1 [SP][01][BD 1280x720 AVC AAC].mp4", b"v")
+
+        idx = library.build(library.scan(str(self.tv), str(self.movie)), mode="local")
+        series = [w for w in idx["works"] if w.get("series_id")]
+        self.assertEqual(
+            [w["title"] for w in series],
+            ["命运石之门 第一季", "命运石之门 第二季", "命运石之门 剧场版"],
+        )
+        self.assertEqual(
+            [w["season_label"] for w in series], ["第一季", "第二季", "剧场版"]
+        )
+        self.assertEqual([w["season_index"] for w in series], [1, 2, 3])
+        self.assertEqual([w["season"] for w in series], [1, 2, None])
+        self.assertEqual(series[0]["id"], "tv:命运石之门")
+        self.assertEqual(len({w["id"] for w in series}), 3)
+        self.assertEqual(library.series_works(idx, series[1]), series)
+        self.assertEqual(library.series_works(idx, {"title": "没有季信息"}), [])
+
+        work_s1, work_zero, work_movie = series
+        # 每季只播放自己这一季
+        self.assertEqual(library.play_target(work_s1), s1_videos[0])
+        self.assertEqual(library.play_target(work_zero), zero_videos[0])
+        self.assertEqual(library.play_target(work_movie), movie_video)
+
+        title, videos = library.subtitle_search_scope(work_s1)
+        self.assertEqual(title, "命运石之门")
+        self.assertEqual(set(videos), set(s1_videos))
+        self.assertFalse(any("NCED" in path.name for path in videos))
+        self.assertEqual(library.subtitle_search_scope(work_zero), ("命运石之门", zero_videos))
+        self.assertEqual(library.subtitle_search_scope(work_movie), ("命运石之门", [movie_video]))
+
+        # 正传文件删光后也不会跑到续作 / 剧场版那一边
+        for path in s1_videos:
+            path.unlink()
+        self.assertNotIn(library.play_target(work_s1), {*zero_videos, movie_video})
+        self.assertEqual(library.subtitle_search_scope(work_s1)[1], [])
+
+    def test_split_season_folders_keep_subtitles_and_refresh_one_season(self) -> None:
+        base = self.tv / "分季番"
+        s1 = base / "第一季"
+        s2 = base / "第二季"
+        v1 = _touch(s1 / "[G] Split Show [01][1080P].mp4", b"v")
+        v2 = _touch(s1 / "[G] Split Show [02][1080P].mp4", b"v")
+        v3 = _touch(s2 / "[G] Split Show [01][1080P].mp4", b"v")
+        v4 = _touch(s2 / "[G] Split Show [02][1080P].mp4", b"v")
+        _touch(s1 / "[G] Split Show [01][1080P].sc.ass", b"s")
+        _touch(base / "特典" / "[G] Split Show [SP][01][1080P].mp4", b"sp")
+        idx = library.build(library.scan(str(self.tv), str(self.movie)), mode="local")
+        series = [w for w in idx["works"] if w.get("series_id")]
+        self.assertEqual([w["title"] for w in series], ["分季番 第一季", "分季番 第二季"])
+        self.assertEqual([w["season"] for w in series], [1, 2])
+        self.assertEqual(series[0]["id"], "tv:分季番")
+        self.assertEqual(series[1]["id"], "tv:分季番#第二季")
+        # 顶层特典归到第一季，不单独成为一季
+        self.assertEqual(series[0]["stats"]["video_count"], 3)
+        self.assertEqual(series[1]["stats"]["video_count"], 2)
+
+        first_video = next(r for r in series[0]["resources"] if r["kind"] == "video" and r["rel"].endswith("01][1080P].mp4"))
+        self.assertEqual([s["name"] for s in first_video["external_subtitles"]], ["[G] Split Show [01][1080P].sc.ass"])
+        self.assertEqual(
+            library.subtitle_search_scope(series[0]),
+            ("分季番", [v1, v2]),
+        )
+        self.assertEqual(library.subtitle_search_scope(series[1]), ("分季番", [v3, v4]))
+        self.assertEqual(library.play_target(series[0]), v1)
+        self.assertEqual(library.play_target(series[1]), v3)
+
+        # 给第二季补字幕 / 改元数据后单季刷新：不影响第一季，保留季度信息
+        series[1]["metadata"] = {"id": 99, "name_cn": "分季番 第二季", "manual": True}
+        series[1]["ai"] = {
+            "title_zh": "分季番 第二季",
+            "title_ja": "",
+            "title_romaji": "",
+            "title_en": "",
+            "notes": "",
+            "model": "m",
+        }
+        new_sub = s2 / "[G] Split Show [02][1080P].sc.ass"
+        new_sub.write_text("[Script Info]\n", encoding="utf-8")
+        refreshed = library.refresh_work(idx, series[1]["id"])
+        self.assertIsNotNone(refreshed)
+        self.assertEqual(refreshed["season_label"], "第二季")
+        self.assertEqual(refreshed["season_index"], 2)
+        self.assertEqual(refreshed["metadata"]["id"], 99)
+        self.assertEqual(refreshed["ai"]["title_zh"], "分季番 第二季")
+        self.assertEqual(refreshed["stats"]["subtitle_video_count"], 1)
+        # 第一季没有被这次刷新改动
+        first_now = next(w for w in idx["works"] if w["id"] == series[0]["id"])
+        self.assertEqual(first_now["stats"]["subtitle_video_count"], 1)
+        self.assertEqual(len(library.series_works(idx, refreshed)), 2)
+
+    def test_flat_season_files_are_split_by_filename(self) -> None:
+        work = self.tv / "平铺分季"
+        v1 = _touch(work / "[G] Flat Show S01E01 [1080P].mkv", b"v")
+        v2 = _touch(work / "[G] Flat Show S01E02 [1080P].mkv", b"v")
+        v3 = _touch(work / "[G] Flat Show S02E01 [1080P].mkv", b"v")
+        s1_sub = _touch(work / "[G] Flat Show S01E01 [1080P].sc.ass", b"s")
+        _touch(work / "[G] Flat Show S02E01 [1080P].sc.ass", b"t")
+        _touch(work / "PV" / "[G] Flat Show [PV01][1080P].mkv", b"p")
+        idx = library.build(library.scan(str(self.tv), str(self.movie)), mode="local")
+        series = [w for w in idx["works"] if w.get("series_id")]
+        self.assertEqual([w["title"] for w in series], ["平铺分季 第一季", "平铺分季 第二季"])
+        self.assertEqual([w["season"] for w in series], [1, 2])
+        self.assertEqual(series[0]["id"], "tv:平铺分季")
+        self.assertEqual(series[1]["id"], "tv:平铺分季#第二季")
+        # 同目录共享 path，但资源 / 字幕 / 搜索范围按季隔离
+        self.assertEqual(library.subtitle_search_scope(series[0]), ("平铺分季", [v1, v2]))
+        self.assertEqual(library.subtitle_search_scope(series[1]), ("平铺分季", [v3]))
+        self.assertEqual(library.play_target(series[0]), v1)
+        self.assertEqual(library.play_target(series[1]), v3)
+        first_video = next(r for r in series[0]["resources"] if r["rel"].endswith("S01E01 [1080P].mkv"))
+        self.assertEqual([s["name"] for s in first_video["external_subtitles"]], [s1_sub.name])
+        # 给第二季加一集后刷新第二季能看到，第一季仍只有两集
+        v4 = _touch(work / "[G] Flat Show S02E02 [1080P].mkv", b"v")
+        refreshed = library.refresh_work(idx, series[1]["id"])
+        self.assertIsNotNone(refreshed)
+        self.assertEqual(library.subtitle_search_scope(refreshed), ("平铺分季", [v3, v4]))
+        first = next(w for w in idx["works"] if w["id"] == series[0]["id"])
+        self.assertEqual(library.subtitle_search_scope(first), ("平铺分季", [v1, v2]))
+
+    def test_single_season_with_extra_dirs_is_not_split(self) -> None:
+        base = self.tv / "单季番"
+        main_dir = base / "[Group] Single Show"
+        for ep in (1, 2):
+            _touch(main_dir / f"[Group] Single Show [{ep:02d}][BD].mp4", b"v")
+        for name in ("PVs", "NCOP&NCED", "Bonus", "特典"):
+            _touch(base / name / "[Group] Single Show [SP][01][BD].mp4", b"x")
+        idx = library.build(library.scan(str(self.tv), str(self.movie)), mode="local")
+        self.assertEqual(len(idx["works"]), 1)
+        self.assertNotIn("series_id", idx["works"][0])
+        self.assertEqual(idx["works"][0]["title"], "单季番")
+        self.assertEqual(library.series_works(idx, idx["works"][0]), [])
+
+    def test_split_labels_cover_movie_year_and_ova(self) -> None:
+        # 剧场版单独成部；年份目录（TV 2009 / TV 2010）按年份命名；OVA 不抢季号
+        movie_base = self.tv / "剧场版同捆"
+        _touch(movie_base / "Show S1" / "[G] Show [01][BD].mp4", b"v")
+        _touch(movie_base / "Show The Movie" / "[G] Show The Movie [BD].mp4", b"v")
+        year_base = self.tv / "年份番"
+        _touch(year_base / "TV (2009)_BDrip" / "[G] Show [01][BD].mp4", b"v")
+        _touch(year_base / "TV (2010)_BDrip" / "[G] Show [01][BD].mp4", b"v")
+        ova_base = self.tv / "含OVA番"
+        for ep in (1, 2, 3):
+            _touch(ova_base / "本篇" / f"[G] Show [{ep:02d}][BD].mp4", b"v")
+        _touch(ova_base / "OVA 特别篇" / "[G] Show [OVA01][BD].mp4", b"v")
+
+        idx = library.build(library.scan(str(self.tv), str(self.movie)), mode="local")
+        by_series: dict[str, list[str]] = {}
+        for work in idx["works"]:
+            if work.get("series_id"):
+                by_series.setdefault(work["series_title"], []).append(work["season_label"])
+        self.assertEqual(by_series["剧场版同捆"], ["第一季", "剧场版"])
+        self.assertEqual(by_series["年份番"], ["2009", "2010"])
+        self.assertIn("OVA", by_series["含OVA番"])
+        self.assertEqual(by_series["含OVA番"][0], "第一季")
+
+    def test_play_target_ignores_bonus_and_extra_folders(self) -> None:
+        base = self.tv / "测试番"
+        main_dir = base / "[Group] Show"
+        for ep in (1, 2):
+            _touch(main_dir / f"[Group] Show [{ep:02d}][BD].mp4", b"v")
+        # Bonus 里文件名解析出来也像正片、集数还更多，不能抢走播放目标/搜索范围
+        for ep in range(1, 6):
+            _touch(base / "Bonus" / f"[Group] Show [{ep:02d}][BD].mp4", b"v")
+        _touch(base / "SPs" / "[Group] Show [SP][01][BD].mp4", b"v")
+        _touch(base / "原画稿" / "[Group] Show [01][BD].mp4", b"v")
+        idx = library.build(library.scan(str(self.tv), str(self.movie)), mode="local")
+        work = idx["works"][0]
+        self.assertEqual(library.play_target(work), main_dir / "[Group] Show [01][BD].mp4")
+        title, videos = library.subtitle_search_scope(work)
+        self.assertEqual(title, "测试番")
+        self.assertEqual(
+            videos,
+            [main_dir / "[Group] Show [01][BD].mp4", main_dir / "[Group] Show [02][BD].mp4"],
+        )
+
+    def test_refresh_work_updates_subtitles_and_keeps_ai_metadata(self) -> None:
+        work_dir = self.tv / "刷新测试"
+        stem = "[Group] Refresh Show [01][1080P]"
+        video = work_dir / f"{stem}.mkv"
+        write_mkv(video, subtitles=(("chi", "简体", False),))
+        scan_result = library.scan(str(self.tv), str(self.movie))
+        idx = library.build(scan_result, mode="local")
+        work = idx["works"][0]
+        work["metadata"] = {"id": 42, "name_cn": "刷新测试", "manual": True}
+        work["ai"] = {
+            "title_zh": "刷新标题",
+            "title_ja": "",
+            "title_romaji": "",
+            "title_en": "",
+            "notes": "",
+            "model": "m",
+        }
+        old_video = next(r for r in work["resources"] if r["kind"] == "video")
+        old_video["type"] = library.TYPE_MOVIE
+        old_video["type_label"] = library.TYPE_LABELS[library.TYPE_MOVIE]
+        old_video["type_source"] = "ai"
+        old_video["label"] = "剧场版"
+        library._refresh_work_stats(work)
+
+        sub = work_dir / f"{stem}.sc.ass"
+        sub.write_text("[Script Info]\n", encoding="utf-8")
+        new_work = library.refresh_work(idx, work["id"])
+        self.assertIsNotNone(new_work)
+        self.assertIs(idx["works"][0], new_work)
+        resource = next(r for r in new_work["resources"] if r["kind"] == "video")
+        self.assertEqual([s["name"] for s in resource["external_subtitles"]], [sub.name])
+        self.assertEqual(resource["type"], library.TYPE_MOVIE)
+        self.assertEqual(resource["type_source"], "ai")
+        self.assertEqual(new_work["stats"]["movie_count"], 1)
+        self.assertEqual(new_work["stats"]["episode_count"], 0)
+        self.assertEqual(new_work["stats"]["subtitle_video_count"], 1)
+        self.assertEqual(new_work["metadata"]["id"], 42)
+        self.assertTrue(new_work["metadata"]["manual"])
+        self.assertEqual(new_work["ai"]["title_zh"], "刷新标题")
+        self.assertEqual(idx["stats"]["movies"], 1)
+        self.assertEqual(idx["stats"]["metadata_matched"], 1)
+
+        self.assertIsNone(library.refresh_work(idx, "tv:不存在"))
+        self.assertIsNone(library.refresh_work(idx, new_work["id"] + "x"))
+
 
 class TestAiBuild(LibraryTestBase):
     def _llm(self) -> llm.LlmConfig:
@@ -321,6 +656,48 @@ class TestAiBuild(LibraryTestBase):
         self.assertEqual(work["stats"]["unknown_count"], 0)
         self.assertEqual(idx["build_mode"], "ai")
         self.assertEqual(idx["warnings"], [])
+
+    def test_ai_build_splits_multi_season_and_titles_each_season(self) -> None:
+        base = self.tv / "AI多季"
+        rel1 = "第一季/[G] AI Show [01][BD].mkv"
+        rel2 = "第二季/[G] AI Show [01][BD].mkv"
+        _touch(base / rel1, b"v")
+        _touch(base / rel2, b"v")
+        scan_result = library.scan(str(self.tv), str(self.movie))
+        fake = {
+            "works": [
+                {
+                    "index": 1,
+                    "title_zh": "AI多季 第一季",
+                    "title_ja": "AIショー 1",
+                    "title_romaji": "",
+                    "title_en": "",
+                    "overrides": [],
+                    "notes": "",
+                },
+                {
+                    "index": 2,
+                    "title_zh": "AI多季 第二季",
+                    "title_ja": "AIショー 2",
+                    "title_romaji": "",
+                    "title_en": "",
+                    "overrides": [],
+                    "notes": "",
+                },
+            ]
+        }
+        with mock.patch.object(library.llm, "request_json", return_value=(fake, False)) as mocked:
+            idx = library.build(scan_result, mode="ai", llm_cfg=self._llm())
+        series = [w for w in idx["works"] if w.get("series_id")]
+        self.assertEqual(len(series), 2)
+        self.assertEqual([w["ai"]["title_zh"] for w in series], ["AI多季 第一季", "AI多季 第二季"])
+        self.assertEqual(series[0]["ai"]["title_ja"], "AIショー 1")
+        self.assertEqual(series[1]["ai"]["title_ja"], "AIショー 2")
+        self.assertIn('"series_title": "AI多季"', mocked.call_args.args[2])
+        self.assertIn('"season_label": "第一季"', mocked.call_args.args[2])
+        self.assertIn('"season_label": "第二季"', mocked.call_args.args[2])
+        self.assertIn("按季拆成多个条目", mocked.call_args.args[1])
+        self.assertEqual(mocked.call_args.kwargs.get("namespace"), "library-ai-v2")
 
     def test_ai_build_requires_llm_config(self) -> None:
         scan_result, _rel = self._fixture()

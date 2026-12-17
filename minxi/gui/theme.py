@@ -672,6 +672,26 @@ QComboBox QAbstractItemView {{
     outline: none; padding: 4px;
 }}
 
+QSlider::groove:horizontal {{
+    height: 4px; background: {LINE}; border-radius: 2px;
+}}
+QSlider::sub-page:horizontal {{
+    background: {TEAL}; border-radius: 2px;
+}}
+QSlider::add-page:horizontal {{
+    background: {LINE_2}; border-radius: 2px;
+}}
+QSlider::handle:horizontal {{
+    width: 10px; height: 10px; margin: -5px 0; border-radius: 7px;
+    background: {TEXT}; border: 2px solid {TEAL};
+}}
+QSlider::handle:horizontal:hover {{ background: {TEAL}; }}
+QSlider::handle:horizontal:disabled {{
+    background: {BTN_DISABLED_TEXT}; border-color: {BTN_DISABLED_LINE};
+}}
+QSlider::sub-page:horizontal:disabled {{ background: {LINE_2}; }}
+QSlider::add-page:horizontal:disabled {{ background: {LINE}; }}
+
 QPlainTextEdit, QTextEdit {{
     background: {INPUT}; color: {INPUT_TEXT}; border: 1px solid {INPUT_LINE};
     border-radius: 6px; selection-background-color: {SELECTION_BG};
