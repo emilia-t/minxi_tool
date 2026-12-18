@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__, app as app_mod
 from . import theme
+from .player_tabs import PlayerTabsBar
 
 # ------------------------------------------------------------------ 图标（24×24 线性图标，取自草稿）
 NAV_ICON_BODIES: dict[str, str] = {
@@ -88,11 +89,6 @@ NAV_ICON_BODIES: dict[str, str] = {
         'L12 12.15L9.88 13.51L10.53 11.08L8.58 9.49L11.09 9.35Z"/>'
         '<path d="M8.6 18.2h6.8"/>'
     ),
-    # 视频播放器：圆角屏幕 + 播放三角
-    "player": (
-        '<rect x="3" y="5" width="18" height="14" rx="3"/>'
-        '<path d="M10 8.8v6.4l5.2-3.2Z"/>'
-    ),
     # 齿轮（不用太阳光芒，免得和左下角主题开关的太阳图标混淆）
     "settings": (
         '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0'
@@ -116,7 +112,6 @@ NAV_LABELS: dict[str, str] = {
     "anime": "番剧下载",
     "library": "动漫管理",
     "warehouse": "动漫仓库",
-    "player": "播放器",
     "settings": "设置",
 }
 
@@ -219,6 +214,9 @@ class TopBar(QWidget):
         self.version = QLabel(f"v{__version__}", self)
         self.version.setObjectName("verPill")
 
+        # 顶部播放标签页：多个播放页面在这里切换（没有播放页时不画任何东西）
+        self.tabs = PlayerTabsBar(self)
+
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 0, 16, 0)
         layout.setSpacing(10)
@@ -228,7 +226,8 @@ class TopBar(QWidget):
         layout.addWidget(self.divider)
         layout.addSpacing(4)
         layout.addWidget(self.crumb)
-        layout.addStretch(1)
+        layout.addSpacing(8)
+        layout.addWidget(self.tabs, 1)
         layout.addWidget(self.kernel)
         layout.addWidget(self.version)
 
@@ -244,6 +243,7 @@ class TopBar(QWidget):
             f"<span style='color:{theme.TEAL}'>●</span>&nbsp; 内核就绪"
         )
         self.divider.setStyleSheet(f"background: {theme.LINE_2}; border: none;")
+        self.tabs.refresh_theme()
         self.set_crumb(self._index, self._title)
 
     def set_crumb(self, index: str, title: str) -> None:

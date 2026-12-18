@@ -39,12 +39,31 @@ win.resize(1440, 900)
 win.show()
 pump(80)
 
-win._on_tool("player")
+win._on_tool("warehouse")
 pump(60)
-view = win.player_view
+work = {
+    "id": "tv:demo",
+    "title": "demo",
+    "category": "tv",
+    "path": str(MEDIA),
+    "resources": [
+        {
+            "kind": "video",
+            "type": "episode",
+            "rel": "demo.mkv",
+            "name": "demo.mkv",
+            "episode": 1,
+            "season": None,
+        }
+    ],
+}
+win.warehouse_view._library = {"works": [work]}
+win.warehouse_view._work_by_id = {"tv:demo": work}
+win._play_warehouse_work("tv:demo")
+pump(700)
+view = win._players["player-1"]
 assert win.stack.currentWidget() is view
-assert view.video.overlay._placeholder, "初始应显示占位提示"
-print("PASS 1 播放器页已接入导航与主窗口")
+print("PASS 1 仓库播放打开顶栏播放标签页 / 播放页")
 
 # ---- 打开 MKV（同名 demo.ass） ----
 assert view.open_video(MEDIA / "demo.mkv"), "打开 demo.mkv 失败"
@@ -56,7 +75,8 @@ assert "已自动挂载：demo.ass" in view._sub_status_text, view._sub_status_t
 assert "ASS" in view._sub_status_text
 assert view.player.playbackState() == view.player.PlaybackState.PlayingState
 assert view.player.position() > 100, view.player.position()
-assert view.sub_combo.count() == 2 and view.sub_combo.isEnabled()
+assert len(view._sub_paths) == 1 and view.subtitle_btn.isEnabled()
+assert "当前字幕：demo.ass" in view.subtitle_btn.toolTip(), view.subtitle_btn.toolTip()
 assert "320×180" in view.info_label.text(), view.info_label.text()
 assert view.video.overlay._text, "播放中的字幕应已叠加显示"
 print("PASS 2 MKV 播放并自动挂载同名 ASS 字幕：", view._sub_status_text, "|", view.video.overlay._text)
@@ -80,14 +100,14 @@ assert view.video.overlay._text == "测试字幕第二句\n换行示例", repr(v
 view.video.grab().save(str(SHOTS / "player_canvas_line2.png"))
 
 # 关闭字幕
-view.sub_combo.setCurrentIndex(0)
+view.select_subtitle(0)
 pump(100)
 assert view._track is None and view.video.overlay._text == ""
 assert "字幕已关闭" in view._sub_status_text
 print("PASS 4 可关闭 / 切换字幕")
 
 # 重新选回字幕
-view.sub_combo.setCurrentIndex(1)
+view.select_subtitle(1)
 pump(120)
 assert view._track is not None and view._track.ok
 view._seek_to(700)
@@ -95,16 +115,18 @@ pump(120)
 assert view.video.overlay._text == "测试字幕第一句"
 print("PASS 5 重新选择字幕恢复显示")
 
-# 切到别的工具页：暂停
+# 切到别的工具页：播放页常驻后台继续运行，不暂停
 view.player.play()
 pump(150)
+pos_before = view.player.position()
 win._on_tool("rename")
-pump(120)
-assert view.player.playbackState() == view.player.PlaybackState.PausedState
-print("PASS 6 离开播放器页自动暂停")
+pump(220)
+assert view.player.playbackState() == view.player.PlaybackState.PlayingState
+assert view.player.position() > pos_before
+print("PASS 6 切到其他工具页仍继续播放（不暂停）")
 
 # ---- 打开 MP4（同名 clip.srt） ----
-win._on_tool("player")
+win._activate_player("player-1")
 pump(80)
 assert view.open_video(MEDIA / "clip.mp4")
 pump(600)
@@ -123,10 +145,10 @@ print("PASS 7 MP4 播放并自动挂载同名 SRT 字幕")
 view.play_pause()
 pump(300)
 assert view.player.playbackState() == view.player.PlaybackState.PlayingState
-assert view.play_btn.text() == "暂停", view.play_btn.text()
+assert view._play_state == "playing" and "暂停" in view.play_btn.toolTip(), (view._play_state, view.play_btn.toolTip())
 view.play_pause()
 pump(100)
-assert view.play_btn.text() == "播放"
+assert view._play_state == "paused" and "播放" in view.play_btn.toolTip()
 view.stop()
 pump(120)
 assert view.player.position() == 0

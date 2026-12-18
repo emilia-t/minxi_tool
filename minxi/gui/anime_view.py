@@ -45,6 +45,7 @@ from .task import Task
 from .widgets import page_header, set_variant
 
 SEARCH_LIMIT = 20  # 每个来源最多取几条
+SEARCH_FLUSH_MS = 2000  # 搜索过程中每隔 2 秒把新搜到的结果追加进列表
 POLL_MS = 400  # 任务表轮询间隔
 
 RESULT_COLUMNS = ("来源", "标题", "大小", "日期", "做种", "下载")
@@ -81,6 +82,8 @@ class AnimeView(QWidget):
     """「动漫番剧搜索下载」页。搜索、下载、状态判定都在 core 里，这里只管呈现。"""
 
     settings_requested = Signal()
+    # 后台搜索线程把单个来源的结果发回界面线程（不带 QObject 跨线程直接碰控件）
+    search_report = Signal(int, object)
 
     def __init__(
         self,
@@ -101,6 +104,16 @@ class AnimeView(QWidget):
         self._task_states: dict[str, str] = {}
         self._initialized_tasks = False
         self._last_query = ""
+        # 增量搜索：后台并发搜索，结果先入待显示队列，界面每 2 秒批量追加
+        self._search_job: btsearch.SearchJob | None = None
+        self._search_token = 0
+        self._search_sources: list[str] = []
+        self._search_summaries: dict[str, str] = {}
+        self._search_finished_sources = 0
+        self._search_total_sources = 0
+        self._search_received = 0
+        self._pending_releases: list[btsearch.Release] = []
+        self.search_report.connect(self._on_search_report)
 
         self.manager = btmanager.DownloadManager(
             port=int(cfg.bt_port),
@@ -122,11 +135,18 @@ class AnimeView(QWidget):
         self.search_btn.clicked.connect(self.search)
         set_variant(self.search_btn, "primary")
 
+        self.stop_btn = QPushButton("停止搜索", self)
+        self.stop_btn.setToolTip("取消正在进行的搜索；已经显示出来的结果会保留，可继续下载")
+        self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self.stop_search)
+
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
         search_row.addWidget(QLabel("关键词", self))
         search_row.addWidget(self.keyword, 1)
         search_row.addWidget(self.search_btn)
+        search_row.addWidget(self.stop_btn)
 
         # 来源勾选：记住上次的选择
         chosen = set(cfg.anime_sources or btsearch.PROVIDER_KEYS)
@@ -315,6 +335,11 @@ class AnimeView(QWidget):
         self._timer.timeout.connect(self._poll_tasks)
         self._timer.start()
 
+        # 搜索结果队列定时追加：只把新搜到的一批插到列表末尾，不重绘已有行
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setInterval(SEARCH_FLUSH_MS)
+        self._flush_timer.timeout.connect(self._flush_pending_results)
+
         self.refresh_settings()
         self._update_save_placeholder()
         self._refresh_tasks(log_changes=False)
@@ -396,6 +421,8 @@ class AnimeView(QWidget):
         self._searching = False
         self._adding = False
         self.search_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        self._flush_timer.stop()
         self.download_btn.setEnabled(bool(self._selected_rows()))
         self.console.write(f"操作失败：{message}", "error")
         self.result_status.setText("操作失败，详情见下方终端")
@@ -428,40 +455,135 @@ class AnimeView(QWidget):
         self.console.echo(argv)
         self._searching = True
         self.search_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
         self.download_btn.setEnabled(False)
         self.page_btn.setEnabled(False)
         self.result_status.setText(f"正在搜索「{query}」…")
         self.results.setRowCount(0)
         self._releases = []
+        self._pending_releases = []
+        self._search_summaries = {}
+        self._search_sources = list(sources)
+        self._search_total_sources = len(sources)
+        self._search_finished_sources = 0
+        self._search_received = 0
+        if self._search_job is not None:
+            self._search_job.cancel()
+        self._search_token += 1
+        token = self._search_token
+        job = btsearch.SearchJob(
+            query,
+            sources=sources,
+            limit=SEARCH_LIMIT,
+            on_report=lambda report, tok=token: self.search_report.emit(tok, report),
+        )
+        self._search_job = job
+        # 每隔 2 秒把这段时间搜到的结果按到达顺序追加到列表
+        self._flush_timer.start()
+        job.start()
 
-        limit = SEARCH_LIMIT
-        self._start_task(
-            lambda: btsearch.search(query, sources=sources, limit=limit),
-            self._on_search_done,
+    def _update_search_progress(self) -> None:
+        if not self._searching:
+            return
+        query = self._last_query or self.keyword.text().strip()
+        self.result_status.setText(
+            f"正在搜索「{query}」… 已显示 {len(self._releases)} 条，"
+            f"已收到 {self._search_received} 条"
+            f"（{self._search_finished_sources}/{self._search_total_sources} 个来源）"
         )
 
-    def _on_search_done(self, reports: list[btsearch.SearchReport]) -> None:
-        self._searching = False
-        self.search_btn.setEnabled(True)
-        releases: list[btsearch.Release] = []
-        parts: list[str] = []
-        for report in reports:
-            if report.error:
-                parts.append(f"{report.label} 失败")
-                self.console.write(f"{report.label}：{report.error}", "warn")
-                continue
-            releases.extend(report.releases)
-            parts.append(f"{report.label} {len(report.releases)} 条")
+    def _on_search_report(self, token: int, report: object) -> None:
+        """后台来源返回：先放进待显示队列，不立刻重绘列表。"""
+        if token != self._search_token or not self._searching:
+            return
+        if not isinstance(report, btsearch.SearchReport):
+            return
+        self._search_finished_sources += 1
+        if report.error:
+            self._search_summaries[report.provider] = f"{report.label} 失败"
+            self.console.write(f"{report.label}：{report.error}", "warn")
+        else:
+            self._search_summaries[report.provider] = (
+                f"{report.label} {len(report.releases)} 条"
+            )
             self.console.write(f"{report.label}：{len(report.releases)} 条", "ok")
-        self._releases = releases
-        self._fill_results(releases)
+            if report.releases:
+                self._pending_releases.extend(report.releases)
+                self._search_received += len(report.releases)
+        if self._search_finished_sources >= self._search_total_sources:
+            self._finish_search()
+        else:
+            self._update_search_progress()
+
+    def _flush_pending_results(self) -> None:
+        """每 2 秒定时把队列里新搜到的结果追加到结果表末尾。"""
+        if not self._searching:
+            return
+        if self._pending_releases:
+            batch = self._pending_releases
+            self._pending_releases = []
+            self._append_releases(batch)
+        self._update_search_progress()
+
+    def _append_releases(self, releases: list[btsearch.Release]) -> None:
+        if not releases:
+            return
+        start = len(self._releases)
+        self._releases.extend(releases)
+        self.results.setUpdatesEnabled(False)
+        try:
+            self.results.setRowCount(len(self._releases))
+            for offset, release in enumerate(releases):
+                self._add_result_row(start + offset, release)
+        finally:
+            self.results.setUpdatesEnabled(True)
+        self._update_result_buttons()
+
+    def _finish_search(self) -> None:
+        if not self._searching:
+            return
+        # 收尾：最后一批刚到但还没到 2 秒定时点的结果也补进列表
+        if self._pending_releases:
+            batch = self._pending_releases
+            self._pending_releases = []
+            self._append_releases(batch)
+        self._flush_timer.stop()
+        self._searching = False
+        self._search_job = None
+        self.search_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        parts = [
+            self._search_summaries.get(key, f"{btsearch.provider_label(key)} —")
+            for key in self._search_sources
+        ]
         summary = " · ".join(parts)
-        if releases:
-            self.result_status.setText(f"共 {len(releases)} 条（{summary}）。选中后点「下载选中」或双击。")
-            self.console.write(f"共找到 {len(releases)} 条资源：{summary}", "ok")
+        count = len(self._releases)
+        if count:
+            self.result_status.setText(
+                f"共 {count} 条（{summary}）。选中后点「下载选中」或双击。"
+            )
+            self.console.write(f"共找到 {count} 条资源：{summary}", "ok")
         else:
             self.result_status.setText(f"没有结果（{summary}）。换个关键词试试。")
             self.console.write(f"没有搜到结果：{summary}", "warn")
+        self._update_result_buttons()
+
+    def stop_search(self) -> None:
+        """停止搜索：作废本次搜索的后续回调，保留已经显示出来的结果。"""
+        if not self._searching:
+            return
+        self._search_token += 1
+        job = self._search_job
+        self._search_job = None
+        if job is not None:
+            job.cancel()
+        self._flush_timer.stop()
+        self._pending_releases = []
+        self._searching = False
+        self.search_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        self.result_status.setText(f"已停止搜索（已显示 {len(self._releases)} 条）。")
+        self.console.write("已停止搜索。", "warn")
         self._update_result_buttons()
 
     def _fill_results(self, releases: list[btsearch.Release]) -> None:
@@ -904,7 +1026,13 @@ class AnimeView(QWidget):
         self._refresh_tasks()
 
     def shutdown(self) -> None:
-        """主窗口关闭时调用：暂停后台下载并保存任务表。"""
+        """主窗口关闭时调用：暂停后台下载并保存任务表，取消还在跑的搜索。"""
         self._timer.stop()
+        self._flush_timer.stop()
+        self._search_token += 1
+        job = self._search_job
+        self._search_job = None
+        if job is not None:
+            job.cancel()
         self.manager.shutdown()
         self.notifier.close()

@@ -62,6 +62,17 @@ HELP_TEXT = """可用命令
   cleanup scan <目录> [-r]                       按文件类型统计数量与体积
   cleanup delete <目录> --ext mkv,srt [-r] [--trash] --yes
             不给 --yes 只预演；--trash 丢回收站，否则永久删除
+  anime search <关键词…> [--source all] [--limit 20]      多站搜索动漫 BT 资源
+  anime get  <关键词…> --index N [--save 目录] --yes       取第 N 条结果并下载
+  anime add  <种子路径|URL|magnet:> [--save 目录] --yes    直接下载种子 / 链接
+            可选：--engine builtin|bitcomet（默认按设置）
+  library scan [--tv 目录] [--movie 目录]        只读扫描番剧 / 剧场版根目录
+  library build [--mode local|ai] --yes         构建独立索引（默认只预演）
+  library fetch-meta [--all] --yes              从 Bangumi 补全 / 重拉元数据
+  library bind-meta <作品标题或id> <Bangumi条目id> --yes
+  library unbind-meta <作品标题或id> --yes       解除元数据绑定
+  library search <关键词…> [--category all|tv|movie]
+            在已构建的索引里搜索作品；各子命令均可加 --json
   doctor                                        环境自检
   ui                                            打开图形界面
   clear                                         清空终端

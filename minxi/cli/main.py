@@ -36,8 +36,15 @@ EXIT_FAILED = 1
 def _console_out(text: str, level: str = "info") -> None:
     prefix = {"warn": "! ", "error": "x "}.get(level, "")
     stream = sys.stderr if level == "error" else sys.stdout
-    stream.write(prefix + text + "\n")
-    stream.flush()
+    # pythonw / 无控制台启动时 stdout / stderr 是 None，不要在这里抛异常
+    if stream is None:
+        stream = sys.stdout or sys.stderr
+    if stream is not None:
+        try:
+            stream.write(prefix + text + "\n")
+            stream.flush()
+        except (OSError, ValueError):
+            pass
     logfile.write(level, text)
 
 
@@ -377,7 +384,19 @@ def _cmd_doctor(out: OutFn) -> int:
     except OSError as exc:
         checks.append(("运行日志", "不可写", str(exc)))
 
-    checks.append(("控制台编码", sys.stdout.encoding or "?", "非 UTF-8 时中文可能乱码"))
+    stdout = sys.stdout
+    if stdout is None:
+        checks.append(
+            ("控制台编码", "无控制台", "图形界面内置终端 / pythonw 启动，不经过系统控制台")
+        )
+    else:
+        checks.append(
+            (
+                "控制台编码",
+                getattr(stdout, "encoding", None) or "?",
+                "非 UTF-8 时中文可能乱码",
+            )
+        )
 
     key = llm.resolve_key(cfg.llm_api_key)
     checks.append(

@@ -1,37 +1,63 @@
-"""内置视频播放器：播放 MP4 / MKV，自动挂载视频同目录的同名字幕并叠加显示。
+"""内置视频播放器：参考 B 站网页端的全画面播放 + 视频内半透明悬浮控件。
 
 播放用 QtMultimedia（PySide6 自带 FFmpeg 后端，MP4 / MKV 都能解），画面通过
-``QGraphicsVideoItem`` 呈现在自绘画布里；字幕由 ``core.player`` 解析成统一毫秒
-时间轴，画布上方覆盖一层透明 ``SubtitleOverlay`` 按 ``QMediaPlayer.position()``
-绘制。没有 QtMultimedia 的环境会退化成提示页，不影响其它工具启动。
+``QGraphicsVideoItem`` 铺满画布；字幕由 ``core.player`` 解析成统一毫秒时间轴，
+画布上方覆盖透明 ``SubtitleOverlay`` 按 ``QMediaPlayer.position()`` 绘制。
+
+界面只有一块视频画布，所有播放控件都悬浮在视频内部：
+- 顶部渐变标题层：作品名、当前集 / 文件名 / 分辨率、同名字幕状态；
+- 底部半透明渐变控制层：进度条（悬停时间气泡 / 拖动预览）、播放暂停、上一集 /
+  下一集、时间、选集、字幕、倍速、静音与音量、全屏；
+- 选集面板 / 字幕菜单 / 倍速菜单从底部控制层上方弹出，仍在视频范围内；
+- 暂停时画面中央显示大号播放键；播放中鼠标静止约 3 秒后控件与光标自动隐藏，
+  移动鼠标即恢复。单击画面切换播放 / 暂停，双击画面切换全屏。
 """
 
 from __future__ import annotations
 
 import html
+import math
+import os
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSize,
+    QSizeF,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QFontMetrics,
+    QIcon,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
+    QPolygonF,
+    QTransform,
 )
 from PySide6.QtWidgets import (
-    QFileDialog,
+    QAbstractSpinBox,
+    QButtonGroup,
     QFrame,
     QGraphicsScene,
     QGraphicsView,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSlider,
-    QStyle,
-    QStyleOptionSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -40,7 +66,6 @@ from ..core import config as config_mod
 from ..core import player as player_mod
 from . import theme
 from .console import ConsoleWidget
-from .widgets import NoWheelComboBox, page_header, set_variant
 
 try:  # 播放器是可选的 QtMultimedia 模块，缺了也要能打开主界面
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -62,12 +87,30 @@ SPEEDS: tuple[tuple[str, float], ...] = (
     ("2.0x", 2.0),
 )
 POLL_MS = 50
-STATUS_TOKENS = {
-    "muted": "MUTED_INK",
-    "ok": "OK_INK",
-    "warn": "WARN_INK",
-    "error": "ERROR_INK",
+HUD_HIDE_MS = 3000  # 播放中静止这么久后收起悬浮控件与光标
+CLICK_DELAY_MS = 220  # 单击 / 双击区分窗口（单击切播放，双击切全屏）
+
+# HUD 固定在视频画面上，恒用深色半透明底 + 浅色字（与 B 站一致，不随应用主题变浅）
+HUD_TEXT = "#F3F8FC"
+HUD_TEXT_DIM = "rgba(243, 248, 252, 0.72)"
+HUD_ACCENT = "#46D3B6"
+HUD_ACCENT_SOFT = "#7CEBD2"
+HUD_ACCENT_INK = "#04231E"
+HUD_STATUS_COLORS = {
+    "muted": "#B4C5D5",
+    "ok": "#7CEBD2",
+    "warn": "#F2B65A",
+    "error": "#FF8585",
 }
+TOP_HUD_H = 72
+TOP_HUD_H_FULL = 78
+BOTTOM_HUD_H = 90
+BOTTOM_HUD_H_FULL = 100
+HUD_RADIUS = 0.0  # 画面与悬浮层都用直角，避免四角露出页面底色
+EPISODE_PANEL_W = 372
+EPISODE_PANEL_CHROME_H = 88  # 面板上下边距 + 标题行 + 间距 + 底部跳转行
+EPISODE_ITEM_H = 32
+EPISODE_ITEM_GAP = 6
 
 
 class SubtitleOverlay(QWidget):
@@ -81,8 +124,9 @@ class SubtitleOverlay(QWidget):
         self._text = ""
         self._video_rect = QRectF()
         self._placeholder = True
-        self._placeholder_title = "打开 MP4 / MKV 视频开始播放"
-        self._placeholder_sub = "点「浏览…」选择文件，或把视频拖进窗口；同名字幕会自动挂载"
+        self._placeholder_title = "在「动漫仓库」点击「立即播放」开始观看"
+        self._placeholder_sub = "播放页会留在顶部标签栏，可多开 / 随时切换；切到其他工具也会继续播放"
+        self._bottom_reserve = 0.0
 
     def set_text(self, text: str) -> None:
         text = text or ""
@@ -93,6 +137,13 @@ class SubtitleOverlay(QWidget):
     def set_video_rect(self, rect: QRectF) -> None:
         if rect != self._video_rect:
             self._video_rect = QRectF(rect)
+            self.update()
+
+    def set_bottom_reserve(self, px: float) -> None:
+        """底部控制层显示时为字幕让出高度（B 站：控件出现时字幕上移）。"""
+        px = max(0.0, float(px))
+        if abs(px - self._bottom_reserve) > 0.5:
+            self._bottom_reserve = px
             self.update()
 
     def set_placeholder(self, visible: bool, title: str = "", sub: str = "") -> None:
@@ -143,7 +194,11 @@ class SubtitleOverlay(QWidget):
         rect = self._video_rect
         if rect.width() <= 20 or rect.height() <= 20:
             rect = viewport
-        bottom = rect.bottom() - max(10.0, rect.height() * 0.045)
+        bottom = (
+            rect.bottom()
+            - max(10.0, rect.height() * 0.045)
+            - min(self._bottom_reserve, rect.height() * 0.25)
+        )
         max_width = max(60.0, rect.width() * 0.90)
         font_px = int(round(max(16, min(56, rect.height() * 0.052))))
         font = theme.ui_font(font_px, 600)
@@ -198,7 +253,7 @@ class SubtitleOverlay(QWidget):
         triangle.lineTo(tx - 7.0, ty + 10.0)
         triangle.closeSubpath()
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#46D3B6"))
+        painter.setBrush(QColor(HUD_ACCENT))
         painter.drawPath(triangle)
 
         title_font = theme.ui_font(16, 600)
@@ -218,7 +273,8 @@ class SubtitleOverlay(QWidget):
         sub_rect = QRectF(rect.left() + 16, title_rect.bottom() + 2, rect.width() - 32, 40)
         painter.drawText(
             sub_rect,
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+            Qt.AlignmentFlag.AlignHCenter
+            | Qt.AlignmentFlag.AlignTop
             | Qt.TextFlag.TextWordWrap,
             self._placeholder_sub,
         )
@@ -228,6 +284,8 @@ class VideoCanvas(QGraphicsView):
     """视频画布：黑底 + QGraphicsVideoItem 等比居中 + 字幕覆盖层。"""
 
     native_size_changed = Signal(int, int)
+    double_clicked = Signal()
+    clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -253,18 +311,21 @@ class VideoCanvas(QGraphicsView):
             QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
         )
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
-        self.setStyleSheet(
-            "QGraphicsView#videoCanvas { background: #000000; border: none; "
-            "border-radius: 8px; }"
-        )
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumSize(300, 180)
+        self.viewport().setMouseTracking(True)
 
         self.overlay = SubtitleOverlay(self.viewport())
         self.overlay.setGeometry(self.viewport().rect())
-        self.overlay.raise_()
         self._has_video = False
+        self._fill_canvas = True
         self._fit()
+
+        # 单击延迟触发（等双击窗口过去），双击则取消单击，避免双击全屏顺手暂停
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setInterval(CLICK_DELAY_MS)
+        self._click_timer.timeout.connect(self._emit_click)
 
     # ---- 视频项尺寸 / 布局 ----
     def _on_native_size(self, size: QSizeF) -> None:
@@ -277,10 +338,30 @@ class VideoCanvas(QGraphicsView):
         self._fit()
         self.native_size_changed.emit(int(size.width()), int(size.height()))
 
+    def set_fill_canvas(self, fill: bool) -> None:
+        """窗口模式铺满画布（裁掉取整误差的 <1px），全屏时完整显示不裁切。"""
+        fill = bool(fill)
+        if fill != self._fill_canvas:
+            self._fill_canvas = fill
+            self._fit()
+
     def _fit(self) -> None:
+        """不用 fitInView（它会固定留 2px 边距形成一圈黑边），自己算缩放并居中。
+
+        画布贴着视频宽高比时 scale 用较大值：画面刚好铺满视口，四边没有黑边；
+        全屏且屏幕比例与视频不同时才用较小值，完整保留画面（上下或左右自然留白）。
+        """
+        viewport = self.viewport()
+        vw, vh = viewport.width(), viewport.height()
         rect = self.scene.sceneRect()
-        if rect.width() > 0 and rect.height() > 0:
-            self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        if vw <= 0 or vh <= 0 or rect.width() <= 0 or rect.height() <= 0:
+            self._sync_overlay()
+            return
+        sx = vw / rect.width()
+        sy = vh / rect.height()
+        scale = max(sx, sy) if self._fill_canvas else min(sx, sy)
+        self.setTransform(QTransform.fromScale(scale, scale))
+        self.centerOn(rect.center())
         self._sync_overlay()
 
     def _sync_overlay(self) -> None:
@@ -291,7 +372,6 @@ class VideoCanvas(QGraphicsView):
             self.overlay.set_video_rect(QRectF(mapped.intersected(viewport)))
         else:
             self.overlay.set_video_rect(QRectF(viewport))
-        self.overlay.raise_()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
@@ -320,81 +400,722 @@ class VideoCanvas(QGraphicsView):
     def refresh_theme(self) -> None:
         self.overlay.update()
 
+    # ---- 鼠标：单击切播放 / 暂停，双击切全屏 ----
+    def _emit_click(self) -> None:
+        self.clicked.emit()
 
-class SeekSlider(QSlider):
-    """支持点哪跳哪的进度条：按下/拖动只预览，松开时发出跳转请求。"""
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._click_timer.start()
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._click_timer.stop()
+            self.double_clicked.emit()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class PlayerSeekBar(QWidget):
+    """B 站风格进度条：细轨道、悬停加粗、时间气泡、点哪跳哪 / 拖动预览。"""
 
     seek_requested = Signal(int)
+    valueChanged = Signal(int)
+
+    PADDING = 5.0
+    TRACK_Y_OFFSET = 9.0  # 轨道中心距控件底部
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(Qt.Orientation.Horizontal, parent)
-        self.setObjectName("seekSlider")
-        self.setRange(0, 0)
-        self.setSingleStep(1000)
-        self.setPageStep(10000)
+        super().__init__(parent)
+        self.setObjectName("playerSeek")
+        self.setFixedHeight(30)
+        self.setMinimumWidth(120)
+        self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(22)
-        self._dragging_click = False
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._min = 0
+        self._max = 0
+        self._value = 0
+        self._hover_x: float | None = None
+        self._pressed = False
 
-    def _groove_rect(self) -> QRectF:
-        option = QStyleOptionSlider()
-        self.initStyleOption(option)
-        rect = self.style().subControlRect(
-            QStyle.ComplexControl.CC_Slider,
-            option,
-            QStyle.SubControl.SC_SliderGroove,
-            self,
-        )
-        return QRectF(rect)
+    # ---- 数据接口（兼容旧 QSlider 调用习惯）----
+    def minimum(self) -> int:
+        return self._min
+
+    def maximum(self) -> int:
+        return self._max
+
+    def value(self) -> int:
+        return self._value
+
+    def setRange(self, low: int, high: int) -> None:  # noqa: N802 - Qt 命名
+        low = int(low)
+        high = max(low, int(high))
+        if low == self._min and high == self._max:
+            return
+        self._min, self._max = low, high
+        self._value = max(low, min(high, self._value))
+        self.update()
+
+    def setValue(self, value: int) -> None:  # noqa: N802 - Qt 命名
+        value = max(self._min, min(self._max, int(value)))
+        if value == self._value:
+            return
+        self._value = value
+        self.valueChanged.emit(value)
+        self.update()
+
+    def isSliderDown(self) -> bool:  # noqa: N802 - Qt 命名
+        return self._pressed
+
+    @property
+    def hover_x(self) -> float | None:
+        return self._hover_x
+
+    # ---- 几何 ----
+    def _track_rect(self, thickness: float) -> QRectF:
+        width = max(1.0, self.width() - 2 * self.PADDING)
+        cy = self.height() - self.TRACK_Y_OFFSET
+        return QRectF(self.PADDING, cy - thickness / 2.0, width, thickness)
+
+    def _ratio(self) -> float:
+        span = self._max - self._min
+        if span <= 0:
+            return 0.0
+        return max(0.0, min(1.0, (self._value - self._min) / span))
 
     def _value_at(self, x: float) -> int:
-        groove = self._groove_rect()
-        span = max(1.0, groove.width())
-        ratio = (x - groove.left()) / span
-        ratio = max(0.0, min(1.0, ratio))
-        return int(
-            round(self.minimum() + ratio * (self.maximum() - self.minimum()))
-        )
+        span = self._max - self._min
+        if span <= 0:
+            return self._min
+        width = max(1.0, self.width() - 2 * self.PADDING)
+        ratio = max(0.0, min(1.0, (x - self.PADDING) / width))
+        return int(round(self._min + ratio * span))
 
+    def _clamp_x(self, x: float) -> float:
+        return max(0.0, min(float(self.width()), float(x)))
+
+    def preview_text(self) -> str:
+        """悬停 / 拖动时气泡里的时间文字（无悬停时按当前进度）。"""
+        if self._hover_x is not None and self._max > self._min:
+            return player_mod.format_ms(self._value_at(self._hover_x))
+        return player_mod.format_ms(self._value)
+
+    # ---- 绘制 ----
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
+        )
+        active = self._pressed or self._hover_x is not None
+        thickness = 5.0 if active else 3.0
+        rect = self._track_rect(thickness)
+        enabled = self.isEnabled()
+
+        # 轨道
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(
+            QColor(255, 255, 255, 76 if enabled else 36)
+        )
+        painter.drawRoundedRect(rect, thickness / 2.0, thickness / 2.0)
+
+        # 已播放部分
+        ratio = self._ratio()
+        if ratio > 0.0 and enabled:
+            fill_w = max(thickness, rect.width() * ratio)
+            fill = QRectF(rect.left(), rect.top(), fill_w, rect.height())
+            painter.setBrush(QColor(HUD_ACCENT))
+            painter.drawRoundedRect(fill, thickness / 2.0, thickness / 2.0)
+
+        # 悬停 / 拖动：时间气泡 + 当前位置圆点
+        if enabled and self._hover_x is not None and self._max > self._min:
+            self._paint_preview(painter, rect)
+        if enabled and active:
+            cy = rect.center().y()
+            hx = rect.left() + rect.width() * ratio
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 255))
+            painter.drawEllipse(QPointF(hx, cy), 5.5, 5.5)
+        painter.end()
+
+    def _paint_preview(self, painter: QPainter, track: QRectF) -> None:
+        assert self._hover_x is not None
+        text = self.preview_text()
+        font = theme.ui_font(10.5, 600, mono=True)
+        fm = QFontMetrics(font)
+        pill_w = max(34.0, fm.horizontalAdvance(text) + 14.0)
+        pill_h = 18.0
+        cx = max(pill_w / 2.0, min(self.width() - pill_w / 2.0, self._hover_x))
+        pill = QRectF(cx - pill_w / 2.0, 0.0, pill_w, pill_h)
+        path = QPainterPath()
+        path.addRoundedRect(pill, 5.0, 5.0)
+        painter.fillPath(path, QColor(10, 15, 21, 208))
+        painter.setPen(QPen(QColor(255, 255, 255, 44), 1.0))
+        painter.drawPath(path)
+
+        # 气泡下方小三角指向轨道
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(10, 15, 21, 208))
+        tip_x = max(pill.left() + 8.0, min(pill.right() - 8.0, self._hover_x))
+        triangle = QPolygonF(
+            [
+                QPointF(tip_x - 4.0, pill.bottom() - 0.5),
+                QPointF(tip_x + 4.0, pill.bottom() - 0.5),
+                QPointF(tip_x, min(track.center().y() - 2.5, pill.bottom() + 4.5)),
+            ]
+        )
+        painter.drawPolygon(triangle)
+
+        painter.setFont(font)
+        painter.setPen(QColor(HUD_TEXT))
+        painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
+
+    # ---- 鼠标 / 键盘 ----
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         if (
             event.button() == Qt.MouseButton.LeftButton
-            and self.maximum() > self.minimum()
+            and self._max > self._min
             and self.isEnabled()
         ):
-            self._dragging_click = True
-            self.setSliderDown(True)
-            self.setValue(self._value_at(event.position().x()))
+            self._pressed = True
+            self._hover_x = self._clamp_x(event.position().x())
+            self.setValue(self._value_at(self._hover_x))
+            self.update()
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        if self._dragging_click:
-            self.setValue(self._value_at(event.position().x()))
+        if self._max > self._min and self.isEnabled():
+            self._hover_x = self._clamp_x(event.position().x())
+            if self._pressed:
+                self.setValue(self._value_at(self._hover_x))
+            self.update()
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        if self._dragging_click and event.button() == Qt.MouseButton.LeftButton:
-            self._dragging_click = False
-            self.setValue(self._value_at(event.position().x()))
-            self.setSliderDown(False)
-            self.seek_requested.emit(self.value())
+        if self._pressed and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = False
+            self._hover_x = self._clamp_x(event.position().x())
+            self.setValue(self._value_at(self._hover_x))
+            self.update()
+            self.seek_requested.emit(self._value)
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if not self._pressed:
+            self._hover_x = None
+            self.update()
+        super().leaveEvent(event)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        before = self.value()
-        super().keyPressEvent(event)
-        if self.value() != before:
-            self.seek_requested.emit(self.value())
+        step = 5000
+        key = event.key()
+        if key == Qt.Key.Key_Left:
+            self.setValue(self._value - step)
+            self.seek_requested.emit(self._value)
+        elif key == Qt.Key.Key_Right:
+            self.setValue(self._value + step)
+            self.seek_requested.emit(self._value)
+        elif key == Qt.Key.Key_Home:
+            self.setValue(self._min)
+            self.seek_requested.emit(self._value)
+        elif key == Qt.Key.Key_End:
+            self.setValue(self._max)
+            self.seek_requested.emit(self._value)
+        else:
+            super().keyPressEvent(event)
+
+
+_ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
+
+
+def _player_icon(kind: str, color: QColor, size: int = 15) -> QIcon:
+    """按当前文字色现画一个小线性图标（播放 / 暂停 / 全屏 / 选集…）。"""
+    color_name = color.name(QColor.NameFormat.HexArgb)
+    key = (kind, color_name, int(size))
+    cached = _ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+    edge = max(8, int(size)) * 2
+    pix = QPixmap(edge, edge)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    unit = edge / 16.0
+    painter.scale(unit, unit)
+    pen = QPen(color, 1.9)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    if kind == "play":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawPolygon(
+            QPolygonF([QPointF(4.2, 2.6), QPointF(13.4, 8.0), QPointF(4.2, 13.4)])
+        )
+    elif kind == "pause":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(4.0, 3.0, 2.8, 10.0), 1.0, 1.0)
+        painter.drawRoundedRect(QRectF(9.2, 3.0, 2.8, 10.0), 1.0, 1.0)
+    elif kind == "stop":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(3.8, 3.8, 8.4, 8.4), 1.6, 1.6)
+    elif kind == "prev":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(3.2, 3.4, 1.9, 9.2), 0.9, 0.9)
+        painter.drawPolygon(
+            QPolygonF([QPointF(12.8, 3.4), QPointF(6.2, 8.0), QPointF(12.8, 12.6)])
+        )
+    elif kind == "next":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawPolygon(
+            QPolygonF([QPointF(3.2, 3.4), QPointF(9.8, 8.0), QPointF(3.2, 12.6)])
+        )
+        painter.drawRoundedRect(QRectF(10.9, 3.4, 1.9, 9.2), 0.9, 0.9)
+    elif kind == "fullscreen":
+        for points in (
+            ((2.8, 6.2), (2.8, 2.8), (6.2, 2.8)),
+            ((9.8, 2.8), (13.2, 2.8), (13.2, 6.2)),
+            ((13.2, 9.8), (13.2, 13.2), (9.8, 13.2)),
+            ((6.2, 13.2), (2.8, 13.2), (2.8, 9.8)),
+        ):
+            painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+    elif kind == "fullscreen_exit":
+        for points in (
+            ((5.6, 2.8), (5.6, 5.6), (2.8, 5.6)),
+            ((10.4, 2.8), (10.4, 5.6), (13.2, 5.6)),
+            ((13.2, 10.4), (10.4, 10.4), (10.4, 13.2)),
+            ((2.8, 10.4), (5.6, 10.4), (5.6, 13.2)),
+        ):
+            painter.drawPolyline(QPolygonF([QPointF(x, y) for x, y in points]))
+    elif kind == "volume":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(2.2, 6.2),
+                    QPointF(4.8, 6.2),
+                    QPointF(8.0, 3.4),
+                    QPointF(8.0, 12.6),
+                    QPointF(4.8, 9.8),
+                    QPointF(2.2, 9.8),
+                ]
+            )
+        )
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawArc(QRectF(7.2, 5.0, 5.0, 6.0), -55 * 16, 110 * 16)
+        painter.drawArc(QRectF(6.2, 2.8, 8.4, 10.4), -48 * 16, 96 * 16)
+    elif kind == "mute":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(2.0, 6.2),
+                    QPointF(4.4, 6.2),
+                    QPointF(7.4, 3.6),
+                    QPointF(7.4, 12.4),
+                    QPointF(4.4, 9.8),
+                    QPointF(2.0, 9.8),
+                ]
+            )
+        )
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(QPointF(10.0, 5.8), QPointF(14.0, 10.2))
+        painter.drawLine(QPointF(14.0, 5.8), QPointF(10.0, 10.2))
+    elif kind == "list":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        for y in (4.0, 8.0, 12.0):
+            painter.drawEllipse(QPointF(3.1, y), 1.05, 1.05)
+        painter.setPen(pen)
+        for y in (4.0, 8.0, 12.0):
+            painter.drawLine(QPointF(6.4, y), QPointF(13.6, y))
+    elif kind == "check":
+        check_pen = QPen(
+            color,
+            2.0,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(check_pen)
+        painter.drawPolyline(
+            QPolygonF([QPointF(3.0, 8.4), QPointF(6.6, 12.0), QPointF(13.0, 4.6)])
+        )
+    elif kind == "close":
+        painter.drawLine(QPointF(4.0, 4.0), QPointF(12.0, 12.0))
+        painter.drawLine(QPointF(12.0, 4.0), QPointF(4.0, 12.0))
+    painter.end()
+    icon = QIcon(pix)
+    _ICON_CACHE[key] = icon
+    return icon
+
+
+class CenterPlayButton(QPushButton):
+    """暂停时画面中央的大号圆形播放键（B 站式）。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("playerCenterPlay")
+        self.setFixedSize(64, 64)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setToolTip("播放 / 暂停（空格）")
+        self._hover = False
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        circle = QRectF(2.0, 2.0, 60.0, 60.0)
+        painter.setPen(QPen(QColor(255, 255, 255, 96 if self._hover else 62), 1.3))
+        painter.setBrush(QColor(14, 21, 29, 224 if self._hover else 188))
+        painter.drawEllipse(circle)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(HUD_TEXT))
+        tip = 3.0 if self._hover else 2.0
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(26.5, 20.0 - tip),
+                    QPointF(45.0 + tip, 32.0),
+                    QPointF(26.5, 44.0 + tip),
+                ]
+            )
+        )
+        painter.end()
+
+
+class HudLayer(QWidget):
+    """视频内的渐变悬浮层：顶部标题层向下淡出，底部控制层向上淡出。"""
+
+    def __init__(self, parent: QWidget | None = None, *, top: bool) -> None:
+        super().__init__(parent)
+        self._top = top
+        self._radius = HUD_RADIUS
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.setMouseTracking(True)
+
+    def set_corner_radius(self, radius: float) -> None:
+        radius = max(0.0, float(radius))
+        if abs(radius - self._radius) > 0.01:
+            self._radius = radius
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect())
+        gradient = QLinearGradient(0.0, 0.0, 0.0, max(1.0, rect.height()))
+        if self._top:
+            gradient.setColorAt(0.0, QColor(0, 0, 0, 164))
+            gradient.setColorAt(0.55, QColor(0, 0, 0, 78))
+            gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
+        else:
+            gradient.setColorAt(0.0, QColor(0, 0, 0, 0))
+            gradient.setColorAt(0.34, QColor(0, 0, 0, 96))
+            gradient.setColorAt(0.68, QColor(0, 0, 0, 190))
+            gradient.setColorAt(1.0, QColor(0, 0, 0, 228))
+        path = QPainterPath()
+        if self._radius > 0.01:
+            path.addRoundedRect(rect, self._radius, self._radius)
+        else:
+            path.addRect(rect)
+        painter.fillPath(path, gradient)
+        painter.end()
+
+    # 渐变空白处点击不要穿透到视频触发暂停
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        event.accept()
+
+
+class HudPopup(QFrame):
+    """视频内弹层的公共外壳：深色半透明圆角卡片，吞掉自身区域的点击。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("playerPopup")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setMouseTracking(True)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        event.accept()
+
+
+class HudMenu(HudPopup):
+    """字幕 / 倍速的小弹出菜单：当前项用青绿勾标出。"""
+
+    chosen = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None, *, width: int = 180) -> None:
+        super().__init__(parent)
+        self._width = int(width)
+        self.setFixedWidth(self._width)
+        self._box = QVBoxLayout(self)
+        self._box.setContentsMargins(6, 6, 6, 6)
+        self._box.setSpacing(1)
+        self._buttons: list[QPushButton] = []
+        self._check_icon = _player_icon("check", QColor(HUD_ACCENT), 13)
+        blank = QPixmap(13, 13)
+        blank.fill(Qt.GlobalColor.transparent)
+        self._blank_icon = QIcon(blank)
+        self._current = -1
+
+    def set_items(
+        self, labels: list[str], current: int = -1, *, hint: str = ""
+    ) -> None:
+        while self._box.count():
+            item = self._box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._buttons = []
+        for index, label in enumerate(labels):
+            button = QPushButton(str(label), self)
+            button.setObjectName("playerMenuItem")
+            button.setFixedHeight(30)
+            button.setIconSize(QSize(13, 13))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet("text-align: left;")
+            button.clicked.connect(
+                lambda _checked=False, idx=index: self.chosen.emit(idx)
+            )
+            self._box.addWidget(button)
+            self._buttons.append(button)
+        if hint:
+            note = QLabel(hint, self)
+            note.setObjectName("playerMenuHint")
+            note.setWordWrap(True)
+            note.setFixedWidth(self._width - 14)
+            self._box.addWidget(note)
+        self.set_current(current)
+        self.adjustSize()
+
+    def set_current(self, current: int) -> None:
+        self._current = int(current)
+        for index, button in enumerate(self._buttons):
+            selected = index == self._current
+            button.setProperty("current", selected)
+            button.setIcon(self._check_icon if selected else self._blank_icon)
+            button.style().unpolish(button)
+            button.style().polish(button)
+        self.adjustSize()
+
+    def item_labels(self) -> list[str]:
+        return [button.text() for button in self._buttons]
+
+
+class EpisodePanel(HudPopup):
+    """选集面板：B 站右侧浮层，网格列出各集并带「跳到第 N 集」跳转。"""
+
+    episode_chosen = Signal(int)
+    jump_requested = Signal(int)
+    close_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._cols = 3
+        self._buttons: list[QPushButton] = []
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+
+        box = QVBoxLayout(self)
+        box.setContentsMargins(12, 10, 12, 10)
+        box.setSpacing(8)
+
+        # ---- 标题行 ----
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(8)
+        self.title_label = QLabel("选集", self)
+        self.title_label.setObjectName("playerPanelTitle")
+        self.count_label = QLabel("0 / 0", self)
+        self.count_label.setObjectName("playerPanelCount")
+        self.close_btn = QPushButton(self)
+        self.close_btn.setObjectName("playerCloseBtn")
+        self.close_btn.setFixedSize(24, 24)
+        self.close_btn.setIcon(_player_icon("close", QColor(HUD_TEXT), 11))
+        self.close_btn.setIconSize(QSize(11, 11))
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setToolTip("关闭选集")
+        self.close_btn.clicked.connect(self.close_requested)
+        header.addWidget(self.title_label)
+        header.addWidget(self.count_label)
+        header.addStretch(1)
+        header.addWidget(self.close_btn)
+        box.addLayout(header)
+
+        # ---- 集数网格（可滚动）----
+        self.scroll = QScrollArea(self)
+        self.scroll.setObjectName("playerEpisodeScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self._wrap = QWidget()
+        self._wrap.setObjectName("playerEpisodeWrap")
+        self._grid = QGridLayout(self._wrap)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(EPISODE_ITEM_GAP)
+        self._grid.setVerticalSpacing(EPISODE_ITEM_GAP)
+        self.scroll.setWidget(self._wrap)
+        box.addWidget(self.scroll)
+
+        # ---- 底部：输入集序号跳转 ----
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(7)
+        caption = QLabel("跳到", self)
+        caption.setObjectName("playerFooterCaption")
+        self.jump_spin = QSpinBox(self)
+        self.jump_spin.setObjectName("playerJumpSpin")
+        self.jump_spin.setRange(1, 1)
+        self.jump_spin.setFixedSize(56, 28)
+        self.jump_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.jump_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.jump_spin.setToolTip("输入集序号后回车，或点「跳转」")
+        self.jump_btn = QPushButton("跳转", self)
+        self.jump_btn.setObjectName("playerJumpBtn")
+        self.jump_btn.setFixedSize(52, 28)
+        self.jump_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.jump_btn.setToolTip("跳到输入的集序号")
+        footer.addWidget(caption)
+        footer.addWidget(self.jump_spin)
+        footer.addWidget(self.jump_btn)
+        footer.addStretch(1)
+        box.addLayout(footer)
+
+    # ---- 集数网格 ----
+    @staticmethod
+    def columns_for(count: int) -> int:
+        if count <= 2:
+            return max(1, count)
+        if count <= 6:
+            return 3
+        return 4
+
+    def set_episodes(self, episodes: list[dict], current: int) -> None:
+        while self._grid.count():
+            item = self._grid.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        for button in self._buttons:
+            self._group.removeButton(button)
+        self._buttons = []
+        count = len(episodes)
+        self._cols = self.columns_for(count)
+        for col in range(4):
+            self._grid.setColumnStretch(col, 1 if col < self._cols else 0)
+        for index, item in enumerate(episodes):
+            label = str(item.get("label") or "").strip() or f"{index + 1:02d}"
+            name = str(item.get("name") or "")
+            button = QPushButton(label, self._wrap)
+            button.setObjectName("playerEpisodeItem")
+            button.setCheckable(True)
+            button.setFixedHeight(EPISODE_ITEM_H)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setToolTip(name or label)
+            button.clicked.connect(
+                lambda _checked=False, idx=index: self.episode_chosen.emit(idx)
+            )
+            self._group.addButton(button, index)
+            self._buttons.append(button)
+            self._grid.addWidget(button, index // self._cols, index % self._cols)
+        self.set_current(current)
+
+    def set_current(self, current: int) -> None:
+        for index, button in enumerate(self._buttons):
+            button.setChecked(index == current)
+
+    def set_jump(self, count: int, current: int, enabled: bool) -> None:
+        self.jump_spin.blockSignals(True)
+        try:
+            self.jump_spin.setRange(1, max(1, count))
+            if current >= 0:
+                self.jump_spin.setValue(current + 1)
+        finally:
+            self.jump_spin.blockSignals(False)
+        self.jump_spin.setEnabled(enabled)
+        self.jump_btn.setEnabled(enabled)
+
+    def rows(self) -> int:
+        count = len(self._buttons)
+        if count <= 0:
+            return 1
+        return int(math.ceil(count / max(1, self._cols)))
+
+    def ideal_scroll_height(self) -> int:
+        visible = max(1, min(self.rows(), 5))
+        return visible * EPISODE_ITEM_H + (visible - 1) * EPISODE_ITEM_GAP + 4
+
+    def apply_geometry(self, width: int, scroll_height: int) -> None:
+        height = EPISODE_PANEL_CHROME_H + int(scroll_height)
+        self.setFixedWidth(int(width))
+        self.scroll.setFixedHeight(int(scroll_height))
+        self.setFixedHeight(height)
+
+    def ensure_current_visible(self) -> None:
+        for index, button in enumerate(self._buttons):
+            if button.isChecked():
+                self.scroll.ensureWidgetVisible(button, 0, 10)
+                return
 
 
 class PlayerView(QWidget):
-    """「视频播放器」工具页。"""
+    """内置播放页：整页只有视频画布 + 悬浮在视频内的 B 站式控件层。"""
+
+    fullscreen_requested = Signal(bool)
+    playback_state_changed = Signal(str)
+    tab_title_changed = Signal(str, str)
 
     def __init__(
         self,
@@ -406,11 +1127,13 @@ class PlayerView(QWidget):
         self.setObjectName("page")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.console = console
         self.cfg = cfg
         self._available = QMediaPlayer is not None
         self._video_path: Path | None = None
         self._sub_paths: list[Path] = []
+        self._sub_choice = 0  # 0 = 关闭字幕，1..N = _sub_paths 下标 + 1
         self._track: player_mod.SubtitleTrack | None = None
         self._duration_ms = 0
         self._video_size: tuple[int, int] = (0, 0)
@@ -418,138 +1141,20 @@ class PlayerView(QWidget):
         self._updating_slider = False
         self._sub_status_text = ""
         self._sub_status_tone = "muted"
+        self._play_state = "idle"
+        self._fullscreen_ui = False
+        self._work_title = ""
+        self._episodes: list[dict] = []
+        self._episode_index = -1
+        self._syncing_episode_ui = False
+        self._tab_title = "视频播放"
+        self._speed = 1.0
+        self._hud_visible = False
+        self._popup_kind = ""
 
-        # ---- 视频路径行 ----
-        self.path_edit = QLineEdit(self)
-        self.path_edit.setPlaceholderText("选择或拖入 MP4 / MKV 视频文件，回车加载")
-        self.path_edit.setClearButtonEnabled(True)
-        self.path_edit.returnPressed.connect(self.load_from_edit)
-
-        self.browse_btn = QPushButton("浏览…", self)
-        self.browse_btn.setToolTip("选择要播放的 MP4 / MKV 视频（也会自动查找同名字幕）")
-        self.browse_btn.clicked.connect(self.browse)
-
-        self.load_btn = QPushButton("加载播放", self)
-        self.load_btn.setToolTip("加载路径框里的视频并开始播放")
-        self.load_btn.clicked.connect(self.load_from_edit)
-
-        path_row = QHBoxLayout()
-        path_row.setSpacing(8)
-        path_row.addWidget(QLabel("视频", self))
-        path_row.addWidget(self.path_edit, 1)
-        path_row.addWidget(self.browse_btn)
-        path_row.addWidget(self.load_btn)
-
-        # ---- 信息与字幕状态 ----
-        self.info_label = QLabel("尚未打开视频", self)
-        self.info_label.setProperty("role", "hint")
-        self.info_label.setWordWrap(False)
-
-        self.sub_status = QLabel(self)
-        self.sub_status.setProperty("role", "hint")
-        self.sub_status.setTextFormat(Qt.TextFormat.RichText)
-        self.sub_status.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        self.sub_status.setMaximumWidth(440)
+        self._build_ui()
+        self._apply_style()
         self._set_sub_status("同名字幕：未检测", "muted")
-
-        info_row = QHBoxLayout()
-        info_row.setSpacing(10)
-        info_row.addWidget(self.info_label, 1)
-        info_row.addWidget(self.sub_status, 0)
-
-        # ---- 画布 ----
-        self.video = VideoCanvas(self)
-        self.video.native_size_changed.connect(self._on_video_size_changed)
-
-        # ---- 播放控件第一行：播放 / 停止 / 进度 / 时间 ----
-        self.play_btn = QPushButton("播放", self)
-        self.play_btn.setToolTip("播放 / 暂停（没有视频时会打开文件选择框）")
-        self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.play_btn.clicked.connect(self.play_pause)
-        set_variant(self.play_btn, "primary")
-
-        self.stop_btn = QPushButton("停止", self)
-        self.stop_btn.setToolTip("停止播放并回到开头")
-        self.stop_btn.clicked.connect(self.stop)
-
-        self.seek_slider = SeekSlider(self)
-        self.seek_slider.setToolTip("点击或拖动调整播放进度")
-        self.seek_slider.valueChanged.connect(self._on_slider_value_changed)
-        self.seek_slider.seek_requested.connect(self._seek_to)
-
-        self.time_label = QLabel("00:00 / 00:00", self)
-        self.time_label.setProperty("role", "mono")
-        self.time_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        self.time_label.setMinimumWidth(104)
-
-        controls_a = QHBoxLayout()
-        controls_a.setSpacing(8)
-        controls_a.addWidget(self.play_btn)
-        controls_a.addWidget(self.stop_btn)
-        controls_a.addWidget(self.seek_slider, 1)
-        controls_a.addWidget(self.time_label)
-
-        # ---- 播放控件第二行：倍速 / 字幕选择 / 音量 ----
-        self.speed_combo = NoWheelComboBox(self)
-        self.speed_combo.setToolTip("播放倍速")
-        for label, rate in SPEEDS:
-            self.speed_combo.addItem(label, rate)
-        self.speed_combo.setCurrentIndex(
-            next((i for i, (_l, rate) in enumerate(SPEEDS) if rate == 1.0), 0)
-        )
-        self.speed_combo.setFixedWidth(82)
-        self.speed_combo.currentIndexChanged.connect(self._on_speed_changed)
-
-        self.sub_combo = NoWheelComboBox(self)
-        self.sub_combo.setToolTip("同名字幕列表：默认优先简体中文 / ASS")
-        self.sub_combo.setMinimumWidth(160)
-        self.sub_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.sub_combo.setMaximumWidth(360)
-        self.sub_combo.addItem("关闭字幕", "")
-        self.sub_combo.currentIndexChanged.connect(self._on_subtitle_selected)
-
-        self.mute_btn = QPushButton("静音", self)
-        self.mute_btn.setToolTip("静音 / 取消静音")
-        self.mute_btn.setCheckable(True)
-        self.mute_btn.toggled.connect(self._on_mute_toggled)
-
-        self.volume_slider = QSlider(Qt.Orientation.Horizontal, self)
-        self.volume_slider.setObjectName("volumeSlider")
-        self.volume_slider.setRange(0, 100)
-        self.volume_slider.setValue(80)
-        self.volume_slider.setFixedWidth(96)
-        self.volume_slider.setToolTip("音量")
-        self.volume_slider.valueChanged.connect(self._on_volume_changed)
-
-        controls_b = QHBoxLayout()
-        controls_b.setSpacing(8)
-        controls_b.addWidget(QLabel("倍速", self))
-        controls_b.addWidget(self.speed_combo)
-        controls_b.addSpacing(8)
-        controls_b.addWidget(QLabel("字幕", self))
-        controls_b.addWidget(self.sub_combo, 1)
-        controls_b.addStretch(1)
-        controls_b.addWidget(self.mute_btn)
-        controls_b.addWidget(self.volume_slider)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 18)
-        layout.setSpacing(8)
-        layout.addWidget(
-            page_header(
-                "视频播放器",
-                "内置 MP4 / MKV 播放器；自动解析视频同目录的同名字幕（ASS / SSA / SRT / VTT）并叠加显示。",
-            )
-        )
-        layout.addLayout(path_row)
-        layout.addLayout(info_row)
-        layout.addWidget(self.video, 1)
-        layout.addLayout(controls_a)
-        layout.addLayout(controls_b)
 
         # ---- 播放后端 ----
         self.player = None
@@ -557,6 +1162,10 @@ class PlayerView(QWidget):
         self._tick = QTimer(self)
         self._tick.setInterval(POLL_MS)
         self._tick.timeout.connect(self._on_tick)
+        self._hud_timer = QTimer(self)
+        self._hud_timer.setSingleShot(True)
+        self._hud_timer.setInterval(HUD_HIDE_MS)
+        self._hud_timer.timeout.connect(self._maybe_hide_hud)
         if self._available:
             self.player = QMediaPlayer(self)
             self.audio = QAudioOutput(self)
@@ -570,7 +1179,7 @@ class PlayerView(QWidget):
             self.player.mediaStatusChanged.connect(self._on_media_status_changed)
             self.player.errorOccurred.connect(self._on_error)
             self.player.metaDataChanged.connect(self._on_metadata_changed)
-            self.player.setPlaybackRate(self._speed_rate())
+            self.player.setPlaybackRate(self._speed)
         else:
             self.video.show_placeholder()
             self.video.overlay.set_placeholder(
@@ -580,78 +1189,1058 @@ class PlayerView(QWidget):
             )
             self._set_controls_enabled(False)
             self.info_label.setText("QtMultimedia 不可用")
+        self._set_hud_visible(True, force=True)
+        self._refresh_play_button()
+        self._sync_episode_controls()
+        self._sync_subtitle_btn()
+        self._update_title_label()
 
-    # ------------------------------------------------------------------ 启停 / 状态
+    # ------------------------------------------------------------------ 构建界面
+
+    def _build_ui(self) -> None:
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(16, 14, 16, 14)
+        self._root_layout.setSpacing(0)
+
+        # ---- 视频画布（占满整页）----
+        self.video = VideoCanvas(self)
+        self.video.native_size_changed.connect(self._on_video_size_changed)
+        self.video.double_clicked.connect(self._toggle_fullscreen)
+        self.video.clicked.connect(self._on_video_clicked)
+        self._root_layout.addWidget(
+            self.video, 1, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
+        )
+
+        self._build_hud()
+        self._layout_video()
+
+    def _hud_button(
+        self,
+        parent: QWidget,
+        *,
+        size: int = 30,
+        icon_kind: str | None = None,
+        text: str | None = None,
+        object_name: str = "playerHudBtn",
+    ) -> QPushButton:
+        button = QPushButton(parent)
+        button.setObjectName(object_name)
+        button.setFixedSize(size, size)
+        button.setIconSize(QSize(size - 12, size - 12))
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if icon_kind is not None:
+            button.setIcon(_player_icon(icon_kind, QColor(HUD_TEXT), size - 12))
+        if text is not None:
+            button.setText(text)
+        return button
+
+    def _build_hud(self) -> None:
+        viewport = self.video.viewport()
+
+        # ---------------- 顶部：标题 / 集信息 / 字幕状态 ----------------
+        self.top_hud = HudLayer(viewport, top=True)
+        top_layout = QVBoxLayout(self.top_hud)
+        top_layout.setContentsMargins(16, 12, 16, 8)
+        top_layout.setSpacing(2)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(10)
+        self.title_label = QLabel("等待播放", self.top_hud)
+        self.title_label.setObjectName("playerHudTitle")
+        self.title_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self.sub_status = QLabel(self.top_hud)
+        self.sub_status.setObjectName("playerHudSub")
+        self.sub_status.setTextFormat(Qt.TextFormat.RichText)
+        self.sub_status.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.sub_status.setMaximumWidth(420)
+        title_row.addWidget(self.title_label, 1)
+        title_row.addWidget(self.sub_status, 0)
+
+        self.info_label = QLabel("尚未打开视频", self.top_hud)
+        self.info_label.setObjectName("playerHudMeta")
+        self.info_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        top_layout.addLayout(title_row)
+        top_layout.addWidget(self.info_label)
+
+        # ---------------- 底部：进度条 + 主控制行 ----------------
+        self.bottom_hud = HudLayer(viewport, top=False)
+        self._bottom_layout = QVBoxLayout(self.bottom_hud)
+        self._bottom_layout.setContentsMargins(16, 16, 16, 12)
+        self._bottom_layout.setSpacing(0)
+
+        self.seek_slider = PlayerSeekBar(self.bottom_hud)
+        self.seek_slider.setToolTip("点击或拖动跳转进度（悬停预览时间）")
+        self.seek_slider.valueChanged.connect(self._on_slider_value_changed)
+        self.seek_slider.seek_requested.connect(self._seek_to)
+        self._bottom_layout.addWidget(self.seek_slider)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+
+        # ---- 左侧：播放 / 上一集 / 下一集 / 时间 ----
+        self.play_btn = self._hud_button(self.bottom_hud, size=30)
+        self.play_btn.setIconSize(QSize(19, 19))
+        self.play_btn.setToolTip("播放 / 暂停（空格）")
+        self.play_btn.clicked.connect(self.play_pause)
+
+        self.prev_ep_btn = self._hud_button(
+            self.bottom_hud, size=30, icon_kind="prev"
+        )
+        self.prev_ep_btn.setToolTip("上一集")
+        self.prev_ep_btn.clicked.connect(self.previous_episode)
+
+        self.next_ep_btn = self._hud_button(
+            self.bottom_hud, size=30, icon_kind="next"
+        )
+        self.next_ep_btn.setToolTip("下一集")
+        self.next_ep_btn.clicked.connect(self.next_episode)
+
+        self.time_label = QLabel("00:00 / 00:00", self.bottom_hud)
+        self.time_label.setObjectName("playerHudTime")
+        self.time_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.time_label.setMinimumWidth(96)
+
+        row.addWidget(self.play_btn, 0)
+        row.addSpacing(2)
+        row.addWidget(self.prev_ep_btn, 0)
+        row.addWidget(self.next_ep_btn, 0)
+        row.addSpacing(6)
+        row.addWidget(self.time_label, 0)
+        row.addStretch(1)
+
+        # ---- 右侧：选集 / 字幕 / 倍速 / 音量 / 全屏 ----
+        self.episode_btn = QPushButton("选集", self.bottom_hud)
+        self.episode_btn.setObjectName("playerHudTextBtn")
+        self.episode_btn.setFixedSize(68, 30)
+        self.episode_btn.setIcon(_player_icon("list", QColor(HUD_TEXT), 14))
+        self.episode_btn.setIconSize(QSize(14, 14))
+        self.episode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.episode_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.episode_btn.setToolTip("展开选集 / 跳转集数")
+        self.episode_btn.clicked.connect(self._toggle_episode_panel)
+
+        self.subtitle_btn = QPushButton("字幕", self.bottom_hud)
+        self.subtitle_btn.setObjectName("playerHudTextBtn")
+        self.subtitle_btn.setFixedSize(54, 30)
+        self.subtitle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.subtitle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.subtitle_btn.setToolTip("同名字幕列表：默认优先简体中文 / ASS")
+        self.subtitle_btn.clicked.connect(self._toggle_subtitle_menu)
+
+        self.speed_btn = QPushButton("1.0x", self.bottom_hud)
+        self.speed_btn.setObjectName("playerHudTextBtn")
+        self.speed_btn.setFixedSize(54, 30)
+        self.speed_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.speed_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.speed_btn.setToolTip("播放倍速")
+        self.speed_btn.clicked.connect(self._toggle_speed_menu)
+
+        self.mute_btn = self._hud_button(
+            self.bottom_hud, size=30, icon_kind="volume"
+        )
+        self.mute_btn.setToolTip("静音 / 取消静音（M）")
+        self.mute_btn.setCheckable(True)
+        self.mute_btn.toggled.connect(self._on_mute_toggled)
+
+        self.volume_slider = QSlider(Qt.Orientation.Horizontal, self.bottom_hud)
+        self.volume_slider.setObjectName("playerVolume")
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setValue(80)
+        self.volume_slider.setFixedSize(66, 22)
+        self.volume_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.volume_slider.setToolTip("音量")
+        self.volume_slider.valueChanged.connect(self._on_volume_changed)
+
+        self.fullscreen_btn = self._hud_button(
+            self.bottom_hud,
+            size=30,
+            icon_kind="fullscreen",
+        )
+        self.fullscreen_btn.setToolTip("全屏播放（F11 / 双击画面）")
+        self.fullscreen_btn.clicked.connect(self._toggle_fullscreen)
+
+        row.addWidget(self.episode_btn, 0)
+        row.addWidget(self.subtitle_btn, 0)
+        row.addWidget(self.speed_btn, 0)
+        row.addSpacing(4)
+        row.addWidget(self.mute_btn, 0)
+        row.addWidget(self.volume_slider, 0)
+        row.addSpacing(2)
+        row.addWidget(self.fullscreen_btn, 0)
+        self._bottom_layout.addLayout(row)
+
+        # ---------------- 中央大播放键 ----------------
+        self.center_play_btn = CenterPlayButton(viewport)
+        self.center_play_btn.clicked.connect(self.play_pause)
+        self.center_play_btn.hide()
+
+        # ---------------- 选集面板 ----------------
+        self.episode_panel = EpisodePanel(viewport)
+        self.episode_panel.episode_chosen.connect(self._on_episode_clicked)
+        self.episode_panel.jump_requested.connect(self.jump_to_episode)
+        self.episode_panel.close_requested.connect(self._close_popups)
+        self.episode_panel.jump_spin.lineEdit().returnPressed.connect(
+            self._jump_from_spin
+        )
+        self.episode_panel.jump_btn.clicked.connect(self._jump_from_spin)
+        self.episode_count_label = self.episode_panel.count_label
+        self.episode_jump_spin = self.episode_panel.jump_spin
+        self.episode_jump_btn = self.episode_panel.jump_btn
+        self.episode_panel.hide()
+
+        # ---------------- 字幕 / 倍速弹出菜单 ----------------
+        self.sub_menu = HudMenu(viewport, width=230)
+        self.sub_menu.chosen.connect(self._on_subtitle_menu_chosen)
+        self.sub_menu.hide()
+
+        self.speed_menu = HudMenu(viewport, width=98)
+        self.speed_menu.chosen.connect(self._on_speed_menu_chosen)
+        self.speed_menu.hide()
+
+        # ---------------- 鼠标活动监测（自动隐藏 HUD） ----------------
+        watch: list[QWidget] = [
+            self.video.viewport(),
+            self.top_hud,
+            self.bottom_hud,
+            self.center_play_btn,
+            *self.top_hud.findChildren(QWidget),
+            *self.bottom_hud.findChildren(QWidget),
+        ]
+        for widget in watch:
+            widget.setMouseTracking(True)
+            widget.installEventFilter(self)
+
+    def _apply_style(self) -> None:
+        self.setStyleSheet(
+            f"""
+QGraphicsView#videoCanvas {{
+    background: #000000;
+    border: 1px solid {theme.PLAYER_STAGE_LINE};
+    border-radius: 0px;
+}}
+QGraphicsView#videoCanvas[fullscreen="true"] {{
+    border: none;
+    border-radius: 0px;
+}}
+QLabel#playerHudTitle {{
+    color: {HUD_TEXT};
+    font-size: 16px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#playerHudMeta {{
+    color: {HUD_TEXT_DIM};
+    font-size: 11.5px;
+    background: transparent;
+}}
+QLabel#playerHudSub {{
+    color: rgba(243, 248, 252, 0.86);
+    font-size: 11px;
+    background: transparent;
+}}
+QLabel#playerHudTime {{
+    color: #EEF5FB;
+    font-family: "Cascadia Mono", Consolas, "Courier New";
+    font-size: 12px;
+    font-weight: 500;
+    background: transparent;
+    padding: 0 4px;
+}}
+QPushButton#playerCenterPlay {{
+    background: transparent;
+    border: none;
+    padding: 0;
+    min-width: 64px;
+    max-width: 64px;
+    min-height: 64px;
+    max-height: 64px;
+}}
+QPushButton#playerHudBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0;
+    color: {HUD_TEXT};
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
+}}
+QPushButton#playerHudBtn:hover {{
+    background: rgba(255, 255, 255, 0.16);
+}}
+QPushButton#playerHudBtn:pressed {{
+    background: rgba(255, 255, 255, 0.26);
+}}
+QPushButton#playerHudBtn:disabled {{
+    background: transparent;
+}}
+QPushButton#playerHudTextBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0 7px;
+    color: rgba(243, 248, 252, 0.90);
+    font-size: 12px;
+    font-weight: 500;
+    min-height: 30px;
+    max-height: 30px;
+}}
+QPushButton#playerHudTextBtn:hover {{
+    background: rgba(255, 255, 255, 0.16);
+    color: #FFFFFF;
+}}
+QPushButton#playerHudTextBtn:pressed {{
+    background: rgba(255, 255, 255, 0.26);
+}}
+QPushButton#playerHudTextBtn[active="true"] {{
+    color: {HUD_ACCENT_SOFT};
+}}
+QPushButton#playerHudTextBtn:disabled {{
+    color: rgba(243, 248, 252, 0.34);
+}}
+QSlider#playerVolume {{
+    background: transparent;
+}}
+QSlider#playerVolume::groove:horizontal {{
+    height: 3px;
+    background: rgba(255, 255, 255, 0.28);
+    border-radius: 2px;
+}}
+QSlider#playerVolume::sub-page:horizontal {{
+    background: #F3F8FC;
+    border-radius: 2px;
+}}
+QSlider#playerVolume::add-page:horizontal {{
+    background: rgba(255, 255, 255, 0.22);
+    border-radius: 2px;
+}}
+QSlider#playerVolume::handle:horizontal {{
+    width: 9px;
+    height: 9px;
+    margin: -4px 0;
+    border-radius: 5px;
+    background: #FFFFFF;
+    border: none;
+}}
+QSlider#playerVolume::handle:horizontal:hover {{
+    background: {HUD_ACCENT_SOFT};
+}}
+QSlider#playerVolume::sub-page:horizontal:disabled {{
+    background: rgba(255, 255, 255, 0.35);
+}}
+QSlider#playerVolume::handle:horizontal:disabled {{
+    background: rgba(255, 255, 255, 0.40);
+}}
+QFrame#playerPopup {{
+    background: rgba(14, 20, 28, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+}}
+QLabel#playerPanelTitle {{
+    color: {HUD_TEXT};
+    font-size: 13px;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#playerPanelCount {{
+    color: rgba(243, 248, 252, 0.62);
+    font-family: "Cascadia Mono", Consolas, "Courier New";
+    font-size: 11px;
+    background: transparent;
+}}
+QPushButton#playerCloseBtn {{
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    padding: 0;
+    min-width: 24px;
+    max-width: 24px;
+    min-height: 24px;
+    max-height: 24px;
+}}
+QPushButton#playerCloseBtn:hover {{
+    background: rgba(255, 255, 255, 0.14);
+}}
+QWidget#playerEpisodeWrap {{
+    background: transparent;
+}}
+QScrollArea#playerEpisodeScroll {{
+    background: transparent;
+    border: none;
+}}
+QScrollArea#playerEpisodeScroll > QWidget > QWidget {{
+    background: transparent;
+}}
+QScrollArea#playerEpisodeScroll QScrollBar:vertical {{
+    width: 6px;
+    background: transparent;
+    margin: 0;
+}}
+QScrollArea#playerEpisodeScroll QScrollBar::handle:vertical {{
+    background: rgba(255, 255, 255, 0.28);
+    border-radius: 3px;
+    min-height: 24px;
+}}
+QScrollArea#playerEpisodeScroll QScrollBar::add-line:vertical,
+QScrollArea#playerEpisodeScroll QScrollBar::sub-line:vertical {{
+    height: 0;
+    background: transparent;
+}}
+QScrollArea#playerEpisodeScroll QScrollBar::add-page:vertical,
+QScrollArea#playerEpisodeScroll QScrollBar::sub-page:vertical {{
+    background: transparent;
+}}
+QPushButton#playerEpisodeItem {{
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: rgba(243, 248, 252, 0.84);
+    padding: 0 8px;
+    font-size: 12px;
+    min-height: 30px;
+    max-height: 30px;
+}}
+QPushButton#playerEpisodeItem:hover {{
+    background: rgba(255, 255, 255, 0.14);
+    color: #FFFFFF;
+}}
+QPushButton#playerEpisodeItem:checked {{
+    background: rgba(70, 211, 182, 0.20);
+    border: 1px solid {HUD_ACCENT};
+    color: {HUD_ACCENT_SOFT};
+    font-weight: 600;
+}}
+QPushButton#playerEpisodeItem:disabled {{
+    color: rgba(243, 248, 252, 0.34);
+}}
+QLabel#playerFooterCaption {{
+    color: rgba(243, 248, 252, 0.64);
+    font-size: 11.5px;
+    background: transparent;
+}}
+QSpinBox#playerJumpSpin {{
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 5px;
+    color: {HUD_TEXT};
+    padding: 0 4px;
+    font-family: "Cascadia Mono", Consolas, "Courier New";
+    font-size: 12px;
+    min-width: 56px;
+    max-width: 56px;
+    min-height: 28px;
+    max-height: 28px;
+}}
+QSpinBox#playerJumpSpin:focus {{
+    border-color: {HUD_ACCENT};
+}}
+QPushButton#playerJumpBtn {{
+    background: {HUD_ACCENT};
+    border: none;
+    border-radius: 5px;
+    color: {HUD_ACCENT_INK};
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 0 10px;
+    min-width: 52px;
+    max-width: 52px;
+    min-height: 28px;
+    max-height: 28px;
+}}
+QPushButton#playerJumpBtn:hover {{
+    background: #5ADFC3;
+}}
+QPushButton#playerJumpBtn:pressed {{
+    background: #37BFA4;
+}}
+QPushButton#playerJumpBtn:disabled {{
+    background: rgba(255, 255, 255, 0.10);
+    color: rgba(243, 248, 252, 0.36);
+}}
+QPushButton#playerMenuItem {{
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+    color: rgba(243, 248, 252, 0.88);
+    font-size: 12px;
+    padding: 0 8px;
+    min-height: 30px;
+    max-height: 30px;
+}}
+QPushButton#playerMenuItem:hover {{
+    background: rgba(255, 255, 255, 0.13);
+    color: #FFFFFF;
+}}
+QPushButton#playerMenuItem[current="true"] {{
+    color: {HUD_ACCENT_SOFT};
+    font-weight: 600;
+}}
+QLabel#playerMenuHint {{
+    color: rgba(243, 248, 252, 0.52);
+    font-size: 11.5px;
+    background: transparent;
+    padding: 4px 8px;
+}}
+"""
+        )
+
+    # ------------------------------------------------------------------ 主题 / 图标
 
     def _set_controls_enabled(self, enabled: bool) -> None:
         for widget in (
-            self.load_btn,
             self.play_btn,
-            self.stop_btn,
+            self.prev_ep_btn,
+            self.next_ep_btn,
             self.seek_slider,
-            self.speed_combo,
-            self.sub_combo,
+            self.speed_btn,
+            self.subtitle_btn,
+            self.episode_btn,
             self.mute_btn,
             self.volume_slider,
+            self.fullscreen_btn,
         ):
             widget.setEnabled(enabled)
 
+    def _sync_icons(self) -> None:
+        text = QColor(HUD_TEXT)
+        playing = self._play_state == "playing"
+        self.play_btn.setIcon(_player_icon("pause" if playing else "play", text, 19))
+        self.play_btn.setIconSize(QSize(19, 19))
+        self.prev_ep_btn.setIcon(_player_icon("prev", text, 15))
+        self.next_ep_btn.setIcon(_player_icon("next", text, 15))
+        self.mute_btn.setIcon(
+            _player_icon("mute" if self.mute_btn.isChecked() else "volume", text, 16)
+        )
+        self.fullscreen_btn.setIcon(
+            _player_icon(
+                "fullscreen_exit" if self._fullscreen_ui else "fullscreen", text, 16
+            )
+        )
+        self.episode_btn.setIcon(_player_icon("list", text, 14))
+
+    def _repolish(self, widget: QWidget) -> None:
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+    def _sync_subtitle_btn(self) -> None:
+        active = self._track is not None
+        self.subtitle_btn.setProperty("active", active)
+        self._repolish(self.subtitle_btn)
+        if active and 0 < self._sub_choice <= len(self._sub_paths):
+            name = self._sub_paths[self._sub_choice - 1].name
+            self.subtitle_btn.setToolTip(f"当前字幕：{name}（点击切换 / 关闭）")
+        elif self._sub_paths:
+            self.subtitle_btn.setToolTip("字幕已关闭（点击重新选择）")
+        else:
+            self.subtitle_btn.setToolTip("未找到同名字幕（.ass / .ssa / .srt / .vtt）")
+
+    def _sync_fullscreen_button(self) -> None:
+        self.fullscreen_btn.setToolTip(
+            "退出全屏（Esc / F11 / 双击画面）"
+            if self._fullscreen_ui
+            else "全屏播放（F11 / 双击画面）"
+        )
+        self._sync_icons()
+
     def _set_sub_status(self, text: str, tone: str = "muted") -> None:
         self._sub_status_text = text
-        self._sub_status_tone = tone if tone in STATUS_TOKENS else "muted"
+        self._sub_status_tone = tone if tone in HUD_STATUS_COLORS else "muted"
         self.sub_status.setToolTip(text)
         self._paint_sub_status()
 
     def _paint_sub_status(self) -> None:
-        token = STATUS_TOKENS.get(self._sub_status_tone, "MUTED_INK")
-        color = theme.qc(token).name()
+        color = HUD_STATUS_COLORS.get(self._sub_status_tone, HUD_STATUS_COLORS["muted"])
+        escaped = html.escape(self._sub_status_text)
         self.sub_status.setText(
-            f"<span style='color:{color}'>{html.escape(self._sub_status_text)}</span>"
+            f"<span style='color:{color}'>●</span>&nbsp;{escaped}"
         )
 
     def refresh_theme(self) -> None:
+        self._apply_style()
         self.video.refresh_theme()
         self._paint_sub_status()
+        self._sync_icons()
+        self._repolish(self.video)
+        for widget in (self.top_hud, self.bottom_hud, self.episode_panel):
+            self._repolish(widget)
 
     def _speed_rate(self) -> float:
-        data = self.speed_combo.currentData()
-        try:
-            return float(data)
-        except (TypeError, ValueError):
-            return 1.0
+        return self._speed
 
-    # ------------------------------------------------------------------ 文件选择 / 打开
+    def _speed_label(self) -> str:
+        for label, rate in SPEEDS:
+            if abs(rate - self._speed) < 1e-6:
+                return label
+        return f"{self._speed:g}x"
 
-    def _default_open_dir(self) -> str:
-        if self._last_dir and Path(self._last_dir).is_dir():
-            return self._last_dir
-        for attr in ("library_tv_root", "library_movie_root"):
-            raw = str(getattr(self.cfg, attr, "") or "").strip()
-            if raw:
-                candidate = Path(raw).expanduser()
-                if candidate.is_dir():
-                    return str(candidate)
-        return str(Path.home())
+    # ------------------------------------------------------------------ 播放状态
 
-    def browse(self) -> None:
-        if not self._available:
+    def _refresh_play_button(self) -> None:
+        playing = self._play_state == "playing"
+        self.play_btn.setToolTip("暂停（空格）" if playing else "播放 / 继续播放（空格）")
+        self._sync_icons()
+
+    def _set_play_state(self, state: str) -> None:
+        state = str(state or "idle")
+        if state == self._play_state:
             return
-        chosen, _filter = QFileDialog.getOpenFileName(
-            self,
-            "选择视频文件",
-            self._default_open_dir(),
-            "视频文件 (*.mp4 *.mkv);;MP4 (*.mp4);;MKV (*.mkv);;所有文件 (*.*)",
-        )
-        if chosen:
-            self.open_video(chosen)
+        self._play_state = state
+        self._refresh_play_button()
+        self._sync_center_play()
+        if state == "playing":
+            self._restart_hud_timer()
+        else:
+            self._hud_timer.stop()
+            if self._video_path is not None:
+                self._set_hud_visible(True)
+        self.playback_state_changed.emit(state)
 
-    def load_from_edit(self) -> None:
-        text = self.path_edit.text().strip().strip('"').strip("'")
-        if text:
-            self.open_video(text)
+    def _sync_center_play(self) -> None:
+        show = (
+            self._video_path is not None
+            and self._hud_visible
+            and self._play_state in ("paused", "stopped", "ended")
+        )
+        self.center_play_btn.setVisible(show)
+        if show:
+            self._layout_hud()
+
+    # ------------------------------------------------------------------ 悬浮控件显隐
+
+    def _popup_open(self) -> bool:
+        return bool(self._popup_kind)
+
+    def _restart_hud_timer(self) -> None:
+        if self._play_state == "playing" and not self._popup_open():
+            self._hud_timer.start(HUD_HIDE_MS)
+        else:
+            self._hud_timer.stop()
+
+    def _on_user_activity(self) -> None:
+        if self._video_path is None:
+            return
+        if not self._hud_visible:
+            self._set_hud_visible(True)
+        self._restart_hud_timer()
+
+    def _maybe_hide_hud(self) -> None:
+        if self._play_state != "playing" or self._popup_open():
+            return
+        if self.bottom_hud.underMouse() or self.top_hud.underMouse():
+            self._restart_hud_timer()
+            return
+        self._set_hud_visible(False)
+
+    def _set_hud_visible(self, visible: bool, *, force: bool = False) -> None:
+        visible = bool(visible)
+        if not force and visible == self._hud_visible:
+            return
+        self._hud_visible = visible
+        show = visible and self._video_path is not None
+        self.top_hud.setVisible(show)
+        self.bottom_hud.setVisible(show)
+        if not show:
+            self.center_play_btn.hide()
+        else:
+            self._sync_center_play()
+        self.video.overlay.set_bottom_reserve(58.0 if show else 0.0)
+        cursor = (
+            Qt.CursorShape.BlankCursor
+            if (self._video_path is not None and not visible)
+            else Qt.CursorShape.ArrowCursor
+        )
+        self.video.viewport().setCursor(cursor)
+        if show:
+            self._layout_hud()
+
+    def _raise_hud(self) -> None:
+        self.video.overlay.lower()
+        for widget in (
+            self.top_hud,
+            self.bottom_hud,
+            self.center_play_btn,
+            self.episode_panel,
+            self.sub_menu,
+            self.speed_menu,
+        ):
+            widget.raise_()
+
+    # ------------------------------------------------------------------ 画面与悬浮控件布局
+
+    def _video_aspect(self) -> float:
+        """当前视频宽高比；还没拿到原生尺寸时先按 16:9。"""
+        width, height = self._video_size
+        if width > 0 and height > 0:
+            return width / height
+        return 16.0 / 9.0
+
+    def _layout_video(self) -> None:
+        """窗口模式下让画布贴合视频宽高比（居中，四周留页面底色，不出现黑边）。
+
+        过去画布铺满整个高工作区，16:9 视频只按宽度缩放，上下会留出大块黑边；
+        现在画布尺寸跟着视频比例走，画面恰好铺满画布，控件也真正浮在画面上。
+        全屏时画布铺满屏幕，仅在屏幕与视频比例不同时由播放器等比居中。
+        """
+        margins = self._root_layout.contentsMargins()
+        avail_w = int(self.width() - margins.left() - margins.right())
+        avail_h = int(self.height() - margins.top() - margins.bottom())
+        if avail_w <= 0 or avail_h <= 0:
+            return
+        if self._fullscreen_ui:
+            width, height = avail_w, avail_h
+        else:
+            aspect = self._video_aspect()
+            width = avail_w
+            height = int(round(width / aspect))
+            if height > avail_h:
+                height = avail_h
+                width = int(round(height * aspect))
+            width = max(160, min(avail_w, width))
+            height = max(90, min(avail_h, height))
+        self.video.set_fill_canvas(not self._fullscreen_ui)
+        if self.video.width() != width or self.video.height() != height:
+            self.video.setFixedSize(width, height)
+            self._root_layout.activate()
+            self._layout_hud()
+        elif self.video.x() != (self.width() - width) // 2:
+            self._root_layout.activate()
+
+    def _layout_hud(self) -> None:
+        viewport = self.video.viewport()
+        width, height = viewport.width(), viewport.height()
+        if width <= 0 or height <= 0:
+            return
+        if self.video.overlay.geometry() != viewport.rect():
+            self.video.overlay.setGeometry(viewport.rect())
+        top_h = TOP_HUD_H_FULL if self._fullscreen_ui else TOP_HUD_H
+        bottom_h = BOTTOM_HUD_H_FULL if self._fullscreen_ui else BOTTOM_HUD_H
+        self.top_hud.setGeometry(0, 0, width, top_h)
+        self.bottom_hud.setGeometry(0, height - bottom_h, width, bottom_h)
+        if self._fullscreen_ui:
+            self.top_hud.layout().setContentsMargins(32, 14, 32, 10)
+            self._bottom_layout.setContentsMargins(32, 20, 32, 18)
+        else:
+            self.top_hud.layout().setContentsMargins(16, 12, 16, 8)
+            self._bottom_layout.setContentsMargins(16, 16, 16, 12)
+
+        button_w = self.center_play_btn.width()
+        button_h = self.center_play_btn.height()
+        self.center_play_btn.move(
+            (width - button_w) // 2, (height - button_h) // 2
+        )
+        self._layout_popups()
+        self._raise_hud()
+
+    def _layout_popups(self) -> None:
+        if not self._popup_kind:
+            return
+        viewport = self.video.viewport()
+        width = viewport.width()
+        top_limit = 12
+        side = 24 if self._fullscreen_ui else 16
+        anchor_bottom = self.bottom_hud.y() - 10
+        if self._popup_kind == "episode":
+            panel = self.episode_panel
+            panel_w = min(EPISODE_PANEL_W, max(240, width - 2 * side))
+            avail = max(140, anchor_bottom - top_limit)
+            max_scroll = max(56, avail - EPISODE_PANEL_CHROME_H)
+            scroll_h = max(36, min(panel.ideal_scroll_height(), max_scroll))
+            panel.apply_geometry(panel_w, scroll_h)
+            panel_h = panel.height()
+            x = width - panel_w - side
+            y = max(top_limit, anchor_bottom - panel_h)
+            panel.move(x, y)
+            panel.ensure_current_visible()
+            return
+        menu = self.sub_menu if self._popup_kind == "subtitle" else self.speed_menu
+        anchor = (
+            self.subtitle_btn if self._popup_kind == "subtitle" else self.speed_btn
+        )
+        menu.adjustSize()
+        menu_w, menu_h = menu.width(), menu.height()
+        base = anchor.mapTo(viewport, QPoint(anchor.width(), 0))
+        x = base.x() - menu_w
+        x = max(8, min(width - menu_w - 8, x))
+        y = max(top_limit, anchor_bottom - menu_h)
+        menu.move(x, y)
+
+    # ------------------------------------------------------------------ 弹出层
+
+    def _close_popups(self) -> None:
+        had = bool(self._popup_kind)
+        self._popup_kind = ""
+        self.episode_panel.hide()
+        self.sub_menu.hide()
+        self.speed_menu.hide()
+        if had:
+            self._restart_hud_timer()
+
+    def _prepare_popup(self, kind: str) -> None:
+        self._hud_timer.stop()
+        self._set_hud_visible(True)
+
+    def _toggle_episode_panel(self) -> None:
+        if self._popup_kind == "episode":
+            self._close_popups()
+            return
+        self._close_popups()
+        self._popup_kind = "episode"
+        self._prepare_popup("episode")
+        self._sync_episode_ui()
+        self.episode_panel.show()
+        self._layout_hud()
+        self.episode_panel.raise_()
+        self.episode_panel.ensure_current_visible()
+
+    def _toggle_subtitle_menu(self) -> None:
+        if self._popup_kind == "subtitle":
+            self._close_popups()
+            return
+        self._close_popups()
+        self._popup_kind = "subtitle"
+        self._prepare_popup("subtitle")
+        labels = ["关闭字幕"] + [sub.name for sub in self._sub_paths]
+        current = self._sub_choice if self._sub_paths else 0
+        hint = (
+            "未找到同名字幕（.ass / .ssa / .srt / .vtt）"
+            if not self._sub_paths
+            else ""
+        )
+        self.sub_menu.set_items(labels, current, hint=hint)
+        self.sub_menu.show()
+        self._layout_hud()
+        self.sub_menu.raise_()
+
+    def _toggle_speed_menu(self) -> None:
+        if self._popup_kind == "speed":
+            self._close_popups()
+            return
+        self._close_popups()
+        self._popup_kind = "speed"
+        self._prepare_popup("speed")
+        labels = [label for label, _rate in SPEEDS]
+        current = next(
+            (i for i, (_label, rate) in enumerate(SPEEDS) if abs(rate - self._speed) < 1e-6),
+            -1,
+        )
+        self.speed_menu.set_items(labels, current)
+        self.speed_menu.show()
+        self._layout_hud()
+        self.speed_menu.raise_()
+
+    def _on_subtitle_menu_chosen(self, index: int) -> None:
+        self.select_subtitle(index)
+        self._close_popups()
+
+    def _on_speed_menu_chosen(self, index: int) -> None:
+        if 0 <= index < len(SPEEDS):
+            self.set_speed(SPEEDS[index][1])
+        self._close_popups()
+
+    def _on_video_clicked(self) -> None:
+        if self._popup_open():
+            self._close_popups()
+            return
+        self.play_pause()
+        self._on_user_activity()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt 命名
+        if watched is self.video.viewport():
+            if event.type() == QEvent.Type.Resize:
+                self._layout_hud()
+            elif event.type() in (
+                QEvent.Type.MouseMove,
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonRelease,
+                QEvent.Type.Enter,
+                QEvent.Type.Wheel,
+            ):
+                self._on_user_activity()
+        elif event.type() in (
+            QEvent.Type.MouseMove,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+            QEvent.Type.Enter,
+            QEvent.Type.Wheel,
+        ):
+            self._on_user_activity()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._layout_video()
+        self._layout_hud()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().showEvent(event)
+        self._layout_video()
+        self._layout_hud()
+        self._on_user_activity()
+
+    # ------------------------------------------------------------------ 选集 / 集数跳转
+
+    def open_playlist(
+        self,
+        title: str,
+        episodes: list[dict],
+        start_path: str | Path | None = None,
+    ) -> bool:
+        """按作品集数列表打开播放页：支持选集、上一集 / 下一集与跳转。"""
+        normalized: list[dict] = []
+        for item in episodes or []:
+            if isinstance(item, dict):
+                raw = item.get("path") or item.get("rel") or ""
+                label = str(item.get("label") or "").strip()
+                name = str(item.get("name") or "").strip()
+            else:
+                raw, label, name = item, "", ""
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            path = Path(text).expanduser()
+            try:
+                path = path.resolve()
+            except OSError:
+                pass
+            try:
+                if not path.is_file():
+                    continue
+            except OSError:
+                continue
+            normalized.append(
+                {
+                    "path": path,
+                    "label": label or path.stem,
+                    "name": name or path.name,
+                }
+            )
+        if not normalized:
+            self.console.write("播放列表里没有可播放的视频。", "warn")
+            return False
+        self._work_title = str(title or "").strip()
+        self._episodes = normalized
+        start_index = 0
+        if start_path:
+            target = Path(str(start_path)).expanduser()
+            try:
+                target = target.resolve()
+            except OSError:
+                pass
+            key = os.path.normcase(str(target))
+            for index, item in enumerate(normalized):
+                if os.path.normcase(str(item["path"])) == key:
+                    start_index = index
+                    break
+        self._close_popups()
+        self._episode_index = start_index
+        self._rebuild_episode_ui()
+        return self._load_video(Path(str(normalized[start_index]["path"])))
+
+    def _rebuild_episode_ui(self) -> None:
+        self._syncing_episode_ui = True
+        try:
+            self.episode_panel.set_episodes(self._episodes, self._episode_index)
+            self.episode_jump_spin.setRange(1, max(1, len(self._episodes)))
+        finally:
+            self._syncing_episode_ui = False
+        self._sync_episode_ui()
+
+    def _sync_episode_ui(self) -> None:
+        count = len(self._episodes)
+        index = self._episode_index
+        if not 0 <= index < count:
+            index = -1
+        self._syncing_episode_ui = True
+        try:
+            self.episode_panel.set_current(index)
+            self.episode_panel.set_jump(count, index, count > 1 and self._available)
+        finally:
+            self._syncing_episode_ui = False
+        self.episode_count_label.setText(
+            f"{index + 1} / {count}" if count and index >= 0 else "0 / 0"
+        )
+        if count and index >= 0:
+            self.episode_btn.setToolTip(f"选集：共 {count} 集（当前第 {index + 1} 项）")
+        else:
+            self.episode_btn.setToolTip("选集")
+        self._sync_episode_controls()
+        if self._popup_kind == "episode":
+            self._layout_popups()
+
+    def _sync_episode_controls(self) -> None:
+        count = len(self._episodes)
+        multi = count > 1 and self._available
+        self.episode_btn.setEnabled(count > 0 and self._available)
+        self.prev_ep_btn.setEnabled(multi and self._episode_index > 0)
+        self.next_ep_btn.setEnabled(
+            multi and 0 <= self._episode_index < count - 1
+        )
+        self.episode_jump_spin.setEnabled(multi)
+        self.episode_jump_btn.setEnabled(multi)
+
+    def _on_episode_clicked(self, index: int) -> None:
+        if self._syncing_episode_ui:
+            return
+        if not self.jump_to_index(index):
+            self._sync_episode_ui()
+
+    def _jump_from_spin(self) -> None:
+        if self._syncing_episode_ui:
+            return
+        self.jump_to_episode(self.episode_jump_spin.value())
+
+    def previous_episode(self) -> bool:
+        return self.jump_to_index(self._episode_index - 1)
+
+    def next_episode(self) -> bool:
+        return self.jump_to_index(self._episode_index + 1)
+
+    def jump_to_episode(self, number: int) -> bool:
+        """跳到第 number 集（从 1 开始的集序号，对应选集面板里的顺序）。"""
+        try:
+            target = int(number)
+        except (TypeError, ValueError):
+            return False
+        return self.jump_to_index(target - 1)
+
+    def jump_to_index(self, index: int) -> bool:
+        if not 0 <= index < len(self._episodes):
+            return False
+        if index == self._episode_index and self._video_path is not None:
+            self._sync_episode_ui()
+            return True
+        item = self._episodes[index]
+        path = Path(str(item["path"]))
+        if not path.is_file():
+            self.console.write(f"这一集的文件不存在：{path}", "warn")
+            self._sync_episode_ui()
+            return False
+        self._episode_index = index
+        self._sync_episode_ui()
+        ok = self._load_video(path)
+        if ok:
+            self.console.write(
+                f"切换集数：{item.get('label') or item.get('name')}（{path.name}）",
+                "info",
+            )
+        return ok
+
+    # ------------------------------------------------------------------ 打开视频
 
     def open_video(self, raw_path: str | Path) -> bool:
-        """加载视频并自动匹配同目录同名字幕，随后开始播放。"""
+        """单独打开一个视频（自动匹配同目录同名字幕，随后开始播放）。"""
         if not self._available:
             self.console.write("内置播放器不可用：缺少 QtMultimedia。" + _MULTIMEDIA_ERROR, "error")
             return False
@@ -670,59 +2259,142 @@ class PlayerView(QWidget):
                 f"不支持的视频格式：{path.name}（只支持 .mp4 / .mkv）", "warn"
             )
             return False
+        # 已在当前播放列表里：同步到对应集数；否则改成单视频列表
+        key = os.path.normcase(str(path))
+        found = None
+        for index, item in enumerate(self._episodes):
+            if os.path.normcase(str(item.get("path") or "")) == key:
+                found = index
+                break
+        self._close_popups()
+        if found is not None:
+            self._episode_index = found
+            self._sync_episode_ui()
+        else:
+            self._work_title = ""
+            self._episodes = [
+                {"path": path, "label": "当前视频", "name": path.name}
+            ]
+            self._episode_index = 0
+            self._rebuild_episode_ui()
+        return self._load_video(path)
 
+    def _load_video(self, path: Path) -> bool:
+        if not self._available or self.player is None:
+            return False
         self._tick.stop()
+        self._hud_timer.stop()
         self.player.stop()
         self.player.setSource(QUrl())
         self._video_path = path
         self._last_dir = str(path.parent)
         self._duration_ms = 0
-        self._video_size = (0, 0)
         self._track = None
-        self.path_edit.setText(str(path))
-        self.path_edit.setCursorPosition(0)
+        self._sub_choice = 0
+        self.seek_slider.setRange(0, 0)
+        self._sync_position_ui(0)
+        self._set_play_state("loading")
+        self._set_hud_visible(True, force=True)
         self.info_label.setText(f"{path.name} · 正在加载…")
         self.video.prepare_video()
+        self._update_title_label()
 
         self._load_same_name_subtitles(path)
+        self._sync_center_play()
 
         self.player.setSource(QUrl.fromLocalFile(str(path)))
-        self.player.setPlaybackRate(self._speed_rate())
+        self.player.setPlaybackRate(self._speed)
         self.console.write(f"打开视频：{path}", "info")
         self.player.play()
         return True
+
+    # ------------------------------------------------------------------ 标题 / 信息
+
+    def _current_episode_label(self) -> str:
+        if 0 <= self._episode_index < len(self._episodes):
+            return str(self._episodes[self._episode_index].get("label") or "")
+        return ""
+
+    def _tab_title_text(self) -> str:
+        label = self._current_episode_label()
+        base = self._work_title.strip()
+        if base:
+            if label and label != "当前视频":
+                return f"{base} · {label}"
+            return base
+        if self._video_path is not None:
+            return self._video_path.name
+        return "视频播放"
+
+    def _emit_tab_title(self) -> None:
+        title = self._tab_title_text()
+        tips = [title]
+        if self._video_path is not None:
+            tips.append(str(self._video_path))
+        if len(self._episodes) > 1 and 0 <= self._episode_index < len(self._episodes):
+            tips.append(f"第 {self._episode_index + 1} / {len(self._episodes)} 项")
+        self._tab_title = title
+        self.tab_title_changed.emit(title, "\n".join(tips))
+
+    def _update_title_label(self) -> None:
+        if self._work_title.strip():
+            title = self._work_title.strip()
+        elif self._video_path is not None:
+            title = self._video_path.name
+        else:
+            title = "等待播放"
+        self.title_label.setText(title)
+        self.title_label.setToolTip(title)
+        self._update_info()
+        self._emit_tab_title()
+
+    def _update_info(self) -> None:
+        if self._video_path is None:
+            self.info_label.setText("尚未打开视频")
+            return
+        bits: list[str] = []
+        label = self._current_episode_label()
+        if label and label != "当前视频":
+            bits.append(label)
+        bits.append(self._video_path.name)
+        if self._video_size[0] > 0 and self._video_size[1] > 0:
+            bits.append(f"{self._video_size[0]}×{self._video_size[1]}")
+        text = " · ".join(bits)
+        self.info_label.setText(text)
+        self.info_label.setToolTip(str(self._video_path))
 
     # ------------------------------------------------------------------ 字幕
 
     def _load_same_name_subtitles(self, video_path: Path) -> None:
         subs = player_mod.find_subtitles(video_path)
         self._sub_paths = subs
-        self.sub_combo.blockSignals(True)
-        try:
-            self.sub_combo.clear()
-            self.sub_combo.addItem("关闭字幕", "")
-            for sub in subs:
-                self.sub_combo.addItem(sub.name, str(sub))
-            if subs:
-                self.sub_combo.setCurrentIndex(1)
-                self.sub_combo.setEnabled(True)
-                self.sub_combo.setToolTip(
-                    "检测到同名字幕（可切换 / 关闭）：\n"
-                    + "\n".join(str(item) for item in subs)
-                )
-            else:
-                self.sub_combo.setCurrentIndex(0)
-                self.sub_combo.setEnabled(False)
-                self.sub_combo.setToolTip("未找到与视频同名的 .ass / .ssa / .srt / .vtt 字幕")
-        finally:
-            self.sub_combo.blockSignals(False)
-
+        self._sub_choice = 0
         if subs:
+            self._sub_choice = 1
             self._apply_subtitle(subs[0], auto=True)
         else:
             self._track = None
             self.video.overlay.set_text("")
             self._set_sub_status("未找到同名字幕（.ass / .ssa / .srt / .vtt）", "muted")
+            self._sync_subtitle_btn()
+
+    def select_subtitle(self, index: int) -> None:
+        """选择字幕：0 = 关闭字幕，1..N = 第 N 个字幕文件。"""
+        try:
+            choice = int(index)
+        except (TypeError, ValueError):
+            return
+        if choice <= 0:
+            self._sub_choice = 0
+            self._track = None
+            self.video.overlay.set_text("")
+            self._set_sub_status("字幕已关闭", "muted")
+            self._sync_subtitle_btn()
+            return
+        if choice > len(self._sub_paths):
+            return
+        self._sub_choice = choice
+        self._apply_subtitle(self._sub_paths[choice - 1])
 
     def _apply_subtitle(self, path: Path, *, auto: bool = False) -> None:
         track = player_mod.load_track(path)
@@ -731,6 +2403,7 @@ class PlayerView(QWidget):
             self._set_sub_status(f"字幕解析失败：{path.name}", "warn")
             self.console.write(f"字幕解析失败：{path}：{track.error}", "warn")
             self.video.overlay.set_text("")
+            self._sync_subtitle_btn()
             return
         count = len(self._sub_paths)
         extra = f" · 同名字幕 {count} 个可选" if count > 1 else ""
@@ -743,18 +2416,8 @@ class PlayerView(QWidget):
             f"{prefix}字幕：{path.name}（{track.kind.upper()} · {track.cue_count} 条）",
             "ok",
         )
+        self._sync_subtitle_btn()
         self._update_subtitle(self.player.position() if self.player else 0)
-
-    def _on_subtitle_selected(self, index: int) -> None:
-        if index < 0:
-            return
-        data = self.sub_combo.itemData(index)
-        if not data:
-            self._track = None
-            self.video.overlay.set_text("")
-            self._set_sub_status("字幕已关闭", "muted")
-            return
-        self._apply_subtitle(Path(str(data)))
 
     def _update_subtitle(self, position_ms: int) -> None:
         text = self._track.text_at(position_ms) if self._track is not None else ""
@@ -763,10 +2426,9 @@ class PlayerView(QWidget):
     # ------------------------------------------------------------------ 播放控制
 
     def play_pause(self) -> None:
-        if not self._available:
+        if not self._available or self.player is None:
             return
         if self._video_path is None:
-            self.browse()
             return
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
@@ -780,6 +2442,7 @@ class PlayerView(QWidget):
             return
         self._tick.stop()
         self.player.stop()
+        self._set_play_state("stopped")
         self._sync_position_ui(0)
         self._update_subtitle(0)
 
@@ -793,9 +2456,27 @@ class PlayerView(QWidget):
         self._sync_position_ui(target)
         self._update_subtitle(target)
 
-    def _on_speed_changed(self, index: int) -> None:
+    def _nudge(self, delta_ms: int) -> None:
+        if self.player is None or self._video_path is None:
+            return
+        target = max(0, self.player.position() + int(delta_ms))
+        if self._duration_ms:
+            target = min(target, self._duration_ms)
+        self._seek_to(target)
+
+    def set_speed(self, rate: float) -> None:
+        try:
+            value = float(rate)
+        except (TypeError, ValueError):
+            return
+        if value <= 0:
+            return
+        self._speed = value
         if self.player is not None:
-            self.player.setPlaybackRate(self._speed_rate())
+            self.player.setPlaybackRate(self._speed)
+        label = self._speed_label()
+        self.speed_btn.setText(label)
+        self.speed_btn.setToolTip(f"播放倍速：{label}")
 
     def _on_volume_changed(self, value: int) -> None:
         if self.audio is not None:
@@ -804,13 +2485,63 @@ class PlayerView(QWidget):
                 self.audio.setMuted(False)
                 self.mute_btn.blockSignals(True)
                 self.mute_btn.setChecked(False)
-                self.mute_btn.setText("静音")
                 self.mute_btn.blockSignals(False)
+                self._sync_icons()
 
     def _on_mute_toggled(self, muted: bool) -> None:
         if self.audio is not None:
             self.audio.setMuted(bool(muted))
-        self.mute_btn.setText("取消静音" if muted else "静音")
+        self.mute_btn.setToolTip("取消静音（M）" if muted else "静音（M）")
+        self._sync_icons()
+
+    # ------------------------------------------------------------------ 全屏
+
+    def _toggle_fullscreen(self) -> None:
+        self.fullscreen_requested.emit(not self._fullscreen_ui)
+
+    def set_fullscreen_ui(self, active: bool) -> None:
+        """主窗口进入 / 退出全屏后同步播放页：去掉页边距，控件仍悬浮视频内。"""
+        active = bool(active)
+        self._fullscreen_ui = active
+        margin = 0 if active else 16
+        top_margin = 0 if active else 14
+        self._root_layout.setContentsMargins(margin, top_margin, margin, top_margin)
+        self.video.setProperty("fullscreen", active)
+        self._repolish(self.video)
+        self.video.overlay.setGeometry(self.video.viewport().rect())
+        radius = 0.0 if active else HUD_RADIUS
+        self.top_hud.set_corner_radius(radius)
+        self.bottom_hud.set_corner_radius(radius)
+        self._sync_fullscreen_button()
+        self._layout_video()
+        self._layout_hud()
+        if active and self._video_path is not None:
+            self._on_user_activity()
+
+    # ------------------------------------------------------------------ 键盘快捷键
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        key = event.key()
+        handled = True
+        if key == Qt.Key.Key_Space:
+            self.play_pause()
+        elif key == Qt.Key.Key_Left:
+            self._nudge(-5000)
+        elif key == Qt.Key.Key_Right:
+            self._nudge(5000)
+        elif key == Qt.Key.Key_Up:
+            self.volume_slider.setValue(self.volume_slider.value() + 5)
+        elif key == Qt.Key.Key_Down:
+            self.volume_slider.setValue(self.volume_slider.value() - 5)
+        elif key == Qt.Key.Key_M:
+            self.mute_btn.toggle()
+        else:
+            handled = False
+        if handled:
+            self._on_user_activity()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     # ------------------------------------------------------------------ 播放器信号
 
@@ -853,21 +2584,25 @@ class PlayerView(QWidget):
         self._update_info()
 
     def _on_state_changed(self, state) -> None:
-        playing = state == QMediaPlayer.PlaybackState.PlayingState
-        self.play_btn.setText("暂停" if playing else "播放")
-        if playing:
+        if state == QMediaPlayer.PlaybackState.PlayingState:
             self._tick.start()
+            self._set_play_state("playing")
+        elif state == QMediaPlayer.PlaybackState.PausedState:
+            self._tick.stop()
+            self._set_play_state("paused")
         else:
             self._tick.stop()
+            if self._play_state not in ("loading", "error"):
+                self._set_play_state("stopped")
 
     def _on_media_status_changed(self, status) -> None:
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
             self._tick.stop()
-            self.play_btn.setText("播放")
+            self._set_play_state("ended")
             self.video.overlay.set_text("")
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
             self._tick.stop()
-            self.play_btn.setText("播放")
+            self._set_play_state("error")
             self.info_label.setText("无法播放：文件损坏或编码不受支持")
             self.console.write(
                 f"无法播放：{self._video_path.name if self._video_path else ''}"
@@ -885,7 +2620,7 @@ class PlayerView(QWidget):
         if error == QMediaPlayer.Error.NoError:
             return
         self._tick.stop()
-        self.play_btn.setText("播放")
+        self._set_play_state("error")
         message = error_string or str(error)
         self.info_label.setText(f"播放失败：{message}")
         self.console.write(f"播放失败：{message}", "error")
@@ -895,26 +2630,21 @@ class PlayerView(QWidget):
 
     def _on_video_size_changed(self, width: int, height: int) -> None:
         self._video_size = (width, height)
+        self._layout_video()
+        self._layout_hud()
         self._update_info()
-
-    def _update_info(self) -> None:
-        if self._video_path is None:
-            return
-        bits = [self._video_path.name]
-        if self._video_size[0] > 0 and self._video_size[1] > 0:
-            bits.append(f"{self._video_size[0]}×{self._video_size[1]}")
-        self.info_label.setText(" · ".join(bits))
 
     # ------------------------------------------------------------------ 页面生命周期
 
     def pause_playback(self) -> None:
-        """切到别的工具页时暂停（保留播放进度，回来接着看）。"""
+        """手动暂停（切换工具页不再自动调用：播放页常驻后台继续运行）。"""
         if self.player is not None and self._video_path is not None:
             if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
                 self.player.pause()
 
     def shutdown(self) -> None:
         self._tick.stop()
+        self._hud_timer.stop()
         if self.player is not None:
             try:
                 self.player.stop()

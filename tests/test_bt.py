@@ -66,6 +66,28 @@ def build_torrent(parts: list[bytes], *, name: str = "Test Show", announce: str 
     return benc(root), data
 
 
+def build_custom_torrent(
+    name: str, files: list[tuple[str, bytes]], *, announce: str = ""
+) -> tuple[bytes, bytes]:
+    """按给定相对路径造种子（支持单文件 / 无公共顶层目录等布局）。"""
+    data = b"".join(content for _path, content in files)
+    pieces = b"".join(hashlib.sha1(data[i : i + PIECE]).digest() for i in range(0, len(data), PIECE))
+    entries = []
+    for path, content in files:
+        entries.append(
+            {b"length": len(content), b"path": [part.encode() for part in path.split("/")]}
+        )
+    info: dict = {b"name": name, b"piece length": PIECE, b"pieces": pieces}
+    if len(files) == 1 and files[0][0] == name:
+        info[b"length"] = len(files[0][1])  # 单文件种子
+    else:
+        info[b"files"] = entries
+    root: dict = {b"info": info}
+    if announce:
+        root[b"announce"] = announce.encode()
+    return benc(root), data
+
+
 class FakeSeeder:
     """本机回环上的只应答节点：握手 → bitfield → unchoke → 应答 request。"""
 
@@ -386,6 +408,8 @@ class TestDownloadEngine(unittest.TestCase):
         folder = self.save_dir / "Test Show"
         self.assertEqual((folder / "01.mkv").read_bytes(), self.files_data[0])
         self.assertEqual((folder / "02.mkv").read_bytes(), self.files_data[1])
+        self.assertFalse(list(folder.glob("*.downloading")))
+        self.assertEqual(stats.output_dir, str(folder))
         self.assertFalse((self.state_dir / f"{stats.info_hash.lower()}.json").exists())
         self.assertGreaterEqual(len(self.seeder.requests), 4)
 
@@ -448,6 +472,9 @@ class TestDownloadEngine(unittest.TestCase):
                 self.assertEqual(final.state, bt.ST_PAUSED)
                 self.assertGreater(final.pieces_done, 0)
                 self.assertLess(final.pieces_done, 10)
+                # 暂停时没下载完的文件带 .downloading 后缀
+                folder = self.save_dir / "Test Show"
+                self.assertTrue(list(folder.glob("*.downloading")))
                 detail = torrent.parse_detail(payload)
                 state_file = self.state_dir / f"{detail.info_hash_hex.lower()}.json"
                 self.assertTrue(state_file.exists())
@@ -456,10 +483,66 @@ class TestDownloadEngine(unittest.TestCase):
                 self.assertEqual(stats.state, bt.ST_COMPLETED, stats.error)
                 folder = self.save_dir / detail.name
                 self.assertEqual((folder / "01.mkv").read_bytes() + (folder / "02.mkv").read_bytes(), joined)
+                self.assertFalse(list(folder.glob("*.downloading")))
             finally:
                 tracker.close()
         finally:
             slow.stop()
+
+    def test_single_file_torrent_gets_own_folder(self) -> None:
+        seeder = FakeSeeder(self.files_data[0][:35000], piece_count=3)
+        seeder.start()
+        tracker = FakeTracker(("127.0.0.1", seeder.port))
+        try:
+            payload, data = build_custom_torrent(
+                "Movie.mkv",
+                [("Movie.mkv", seeder.data)],
+                announce=f"http://127.0.0.1:{tracker.port}/announce",
+            )
+            stats = bt.download(
+                payload, self.save_dir, state_dir=self.state_dir, idle_timeout=20
+            )
+            self.assertEqual(stats.state, bt.ST_COMPLETED, stats.error)
+            detail = torrent.parse_detail(payload)
+            folder = self.save_dir / "Movie.mkv"
+            self.assertEqual(bt.target_dir(detail, self.save_dir), folder)
+            self.assertEqual(stats.output_dir, str(folder))
+            self.assertEqual((folder / "Movie.mkv").read_bytes(), data)
+            self.assertFalse(list(folder.glob("*.downloading")))
+        finally:
+            tracker.close()
+            seeder.stop()
+
+    def test_downloading_suffix_is_per_file_and_renamed_on_complete(self) -> None:
+        from minxi.core.bt import _Storage
+
+        payload, joined = build_custom_torrent(
+            "Pack",
+            [("01.mkv", b"A" * PIECE), ("02.mkv", b"B" * PIECE)],
+        )
+        detail = torrent.parse_detail(payload)
+        storage = _Storage(detail, self.save_dir)
+        try:
+            root = self.save_dir / "Pack"
+            self.assertTrue(root.is_dir())
+            self.assertTrue((root / "01.mkv.downloading").is_file())
+            self.assertTrue((root / "02.mkv.downloading").is_file())
+
+            storage.write_piece(0, joined[:PIECE])
+            storage.promote_complete({0})
+            self.assertTrue((root / "01.mkv").is_file())
+            self.assertFalse((root / "01.mkv.downloading").exists())
+            self.assertEqual(storage.read_at(0, 4), b"AAAA")
+            # 第二个文件还没下完，仍保留 .downloading
+            self.assertTrue((root / "02.mkv.downloading").is_file())
+            self.assertFalse((root / "02.mkv").exists())
+
+            storage.write_piece(1, joined[PIECE:])
+            storage.promote_complete({0, 1})
+            self.assertEqual((root / "02.mkv").read_bytes(), b"B" * PIECE)
+            self.assertFalse(list(root.glob("*.downloading")))
+        finally:
+            storage.close()
 
     def test_rejects_path_traversal(self) -> None:
         info = {

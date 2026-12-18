@@ -178,16 +178,18 @@ def main() -> None:
         assert "索引已刷新" in console_text
         panel.grab().save(str(OUT / "detail_actions_after_sub.png"))
 
-        # 3) 立即播放：切到播放器页并打开这部作品的正片（自动挂载刚才补的字幕）
+        # 3) 立即播放：新建顶栏播放标签并打开这部作品的正片（自动挂载刚才补的字幕）
         panel.play_btn.click()
         pump(600)
-        print("after play: page is player:", window.stack.currentWidget() is window.player_view,
-              "path:", window.player_view._video_path)
-        assert window.stack.currentWidget() is window.player_view
-        assert window.player_view._video_path == show_video
+        pv = window._players.get(window._active_player_id)
+        assert pv is not None, window._players
+        print("after play: page is player:", window.stack.currentWidget() is pv,
+              "path:", pv._video_path, "tabs:", window.topbar.tabs.count())
+        assert window.stack.currentWidget() is pv
+        assert pv._video_path == show_video
         assert not panel.isVisible()
-        pv = window.player_view
-        assert pv.sub_combo.count() == 2 and pv._track is not None, pv.sub_combo.count()
+        assert window.topbar.tabs.count() == 1
+        assert len(pv._sub_paths) == 1 and pv._track is not None, len(pv._sub_paths)
         assert pv.time_label.text() != "00:00 / 00:00"
         print("player info:", pv.info_label.text(), "| time:", pv.time_label.text(),
               "| err:", pv.player.errorString())
@@ -245,7 +247,8 @@ def main() -> None:
     print("light primary button px:", light_px)
     assert light_px == theme.TEAL.lower(), light_px
 
-    window.player_view.shutdown()
+    for player in list(window._players.values()):
+        player.shutdown()
     window.close()
     shutil.rmtree(tmp, ignore_errors=True)
     print("ALL OK")

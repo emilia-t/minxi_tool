@@ -55,12 +55,6 @@ TOOLS: tuple[ToolSpec, ...] = (
         "以情报卡浏览已构建索引里的作品：封面、评分、集数 / 字幕 / 资源概况，按番剧 / 剧场版筛选",
         ready=True,
     ),
-    ToolSpec(
-        "player",
-        "视频播放器",
-        "内置 MP4 / MKV 播放器，自动解析并挂载视频同目录的同名字幕（ASS / SSA / SRT / VTT）",
-        ready=True,
-    ),
 )
 
 SYSTEM_TOOLS: tuple[ToolSpec, ...] = (

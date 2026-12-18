@@ -1472,6 +1472,79 @@ def _work_video_key(path: Path) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
 
+def _episode_play_label(resource: dict) -> str:
+    vtype = str(resource.get("type") or "")
+    if vtype == TYPE_MOVIE:
+        return "剧场版"
+    episode = resource.get("episode")
+    if episode is not None:
+        try:
+            number = int(episode)
+        except (TypeError, ValueError):
+            number = None
+        if number is not None:
+            season = resource.get("season")
+            if season is not None:
+                try:
+                    return f"S{int(season):02d}E{number:02d}"
+                except (TypeError, ValueError):
+                    pass
+            return f"第{number:02d}话"
+    label = str(resource.get("label") or "").strip()
+    return label or str(resource.get("name") or "正片")
+
+
+def work_episodes(work: dict) -> list[dict]:
+    """给播放页用的集数列表：按索引顺序返回存在的正片 / 剧场版。
+
+    每项 ``{"path", "rel", "label", "name", "episode", "season", "type"}``：
+    ``label`` 是界面显示的集号（如「第01话」「S01E01」「剧场版」），重名时补序号；
+    作品没有正片 / 剧场版时退回全部视频（例如纯 OVA 作品）。跳过磁盘上不存在的文件。
+    """
+    if not isinstance(work, dict):
+        return []
+    raw_root = str(work.get("path") or "").strip()
+    if not raw_root:
+        return []
+    root = Path(raw_root)
+    videos = work_video_resources(work)
+    main = [
+        resource
+        for resource in videos
+        if resource.get("type") in (TYPE_EPISODE, TYPE_MOVIE)
+    ]
+    chosen = main or videos
+    episodes: list[dict] = []
+    seen: dict[str, int] = {}
+    for resource in chosen:
+        rel = str(resource.get("rel") or "")
+        if not rel:
+            continue
+        path = root / rel
+        try:
+            if not path.is_file():
+                continue
+        except OSError:
+            continue
+        label = _episode_play_label(resource)
+        count = seen.get(label, 0) + 1
+        seen[label] = count
+        if count > 1:
+            label = f"{label} {count}"
+        episodes.append(
+            {
+                "path": str(path),
+                "rel": rel,
+                "label": label,
+                "name": str(resource.get("name") or path.name),
+                "episode": resource.get("episode"),
+                "season": resource.get("season"),
+                "type": resource.get("type"),
+            }
+        )
+    return episodes
+
+
 def _work_video_allowed(work: dict) -> set[str]:
     """作品自己的视频绝对路径集合（拆分后的季度作品只认自己那一季的文件）。"""
     raw_root = str(work.get("path") or "").strip() if isinstance(work, dict) else ""

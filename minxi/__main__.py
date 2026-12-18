@@ -19,11 +19,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from .gui.main_window import run_gui
         except ImportError as exc:  # pragma: no cover - 运行时环境问题
-            sys.stderr.write(
-                "无法启动图形界面：未安装 PySide6。\n"
-                "  安装：pip install PySide6\n"
-                f"  细节：{exc}\n"
-            )
+            if sys.stderr is not None:
+                sys.stderr.write(
+                    "无法启动图形界面：未安装 PySide6。\n"
+                    "  安装：pip install PySide6\n"
+                    f"  细节：{exc}\n"
+                )
             return 1
         return run_gui(rest)
 

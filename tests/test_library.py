@@ -316,6 +316,41 @@ class TestWorkActions(LibraryTestBase):
         self.assertIsNone(library.play_target(work))
         self.assertEqual(library.work_video_paths(work), [])
 
+    def test_work_episodes_lists_playable_main_videos_in_order(self) -> None:
+        idx, work_dir = self._make_work()
+        work = idx["works"][0]
+        episodes = library.work_episodes(work)
+        self.assertEqual([item["label"] for item in episodes], ["第01话", "第02话"])
+        self.assertEqual(
+            [item["path"] for item in episodes],
+            [
+                str(work_dir / "[DBD] Isekai Ojisan [01][1080P].mp4"),
+                str(work_dir / "[DBD] Isekai Ojisan [02][1080P].mp4"),
+            ],
+        )
+        # 不存在的文件跳过，集数标签保持不变
+        (work_dir / "[DBD] Isekai Ojisan [01][1080P].mp4").unlink()
+        self.assertEqual(
+            [item["label"] for item in library.work_episodes(work)], ["第02话"]
+        )
+
+        # 剧场版同样能成为播放列表项；重名自动补序号
+        movie_dir = self.movie / "双剧场版"
+        _touch(movie_dir / "movie1.mp4", b"1")
+        _touch(movie_dir / "movie2.mp4", b"2")
+        movie_work = {
+            "path": str(movie_dir),
+            "resources": [
+                {"kind": "video", "type": "movie", "rel": "movie1.mp4", "name": "movie1.mp4"},
+                {"kind": "video", "type": "movie", "rel": "movie2.mp4", "name": "movie2.mp4"},
+            ],
+        }
+        self.assertEqual(
+            [item["label"] for item in library.work_episodes(movie_work)],
+            ["剧场版", "剧场版 2"],
+        )
+        self.assertEqual(library.work_episodes({"path": "", "resources": []}), [])
+
     def test_subtitle_search_scope_matches_subcheck_grouping(self) -> None:
         idx, work_dir = self._make_work()
         work = idx["works"][0]

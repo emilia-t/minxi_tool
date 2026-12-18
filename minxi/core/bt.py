@@ -47,6 +47,8 @@ from .torrent import (
 BLOCK_SIZE = 16 * 1024
 PIPELINE = 8
 ENDGAME_WINDOW = 8
+# 没下载完的文件统一带这个后缀；整份文件的分片都校验通过后再去掉
+DOWNLOADING_SUFFIX = ".downloading"
 
 ST_QUEUED = "queued"
 ST_VERIFYING = "verifying"
@@ -189,27 +191,36 @@ def _safe_parts(rel: str) -> tuple[str, ...]:
     return tuple(parts)
 
 
+def _torrent_folder_name(detail: TorrentDetail) -> str:
+    """保存目录下为这个种子单独建的文件夹名：取种子名并清理非法字符。"""
+    raw = (detail.name or "").strip()
+    cleaned = fs.sanitize(raw) if raw else ""
+    if not cleaned or cleaned in (".", ".."):
+        cleaned = f"torrent-{detail.info_hash_hex[:8].lower()}"
+    return cleaned
+
+
 def target_dir(detail: TorrentDetail, save_dir: str | Path) -> Path:
-    """下载内容实际落在哪个目录：单文件就是保存目录，多文件通常再套一层种子名。"""
-    root = Path(save_dir).expanduser()
-    data = detail.data_files()
-    if detail.single_file or not data:
-        return root
-    try:
-        tops = {_safe_parts(item.path)[0] for item in data}
-    except BtError:
-        return root  # 不安全的路径留给 _Storage 报明确错误
-    if len(tops) == 1:
-        return root / next(iter(tops))
-    return root
+    """每个种子独立落在一个以种子名命名的子目录：``<save_dir>/<种子名>``。
+
+    多个任务同时下载时即使种子里有同名文件也不会互相覆盖。
+    """
+    return Path(save_dir).expanduser() / _torrent_folder_name(detail)
 
 
 class _Storage:
-    """把「分片数据流」映射到多文件磁盘布局，并负责预分配与读写。"""
+    """把「分片数据流」映射到多文件磁盘布局，并负责预分配与读写。
+
+    * 所有文件都放在 ``<save_dir>/<种子名>/`` 这个独立目录里，避免并发任务撞名；
+    * 没下完的文件用 ``.downloading`` 后缀（``文件名.downloading``），
+      某个文件的所有分片都校验通过后立刻改名去掉后缀，任务完成时全部改名完成；
+    * 种子里的路径如果统一包了一层与种子名同名的顶层目录（多文件种子的常见布局），
+      会把这层剥掉，直接放在独立目录下，避免出现 ``种子名/种子名/…``。
+    """
 
     def __init__(self, detail: TorrentDetail, save_dir: str | Path) -> None:
         self.detail = detail
-        self.root = Path(save_dir).expanduser()
+        self.root = target_dir(detail, save_dir)
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -217,30 +228,113 @@ class _Storage:
         self._root_resolved = self.root.resolve()
         self._starts = [item.offset for item in detail.files]
         self.paths: list[Path | None] = []
+        self.final_paths: list[Path | None] = []
+        self._ranges: dict[int, range] = {}
+        self._done: set[int] = set()
+        self._handles: dict[int, object] = {}
+
+        # 先解析全部相对路径：路径越界 / 非法文件名的错误要在落盘前报出来
+        folder = _torrent_folder_name(detail)
+        raw_parts: dict[int, tuple[str, ...]] = {}
+        for entry in detail.files:
+            if entry.pad:
+                continue
+            raw_parts[entry.index] = _safe_parts(entry.path)
+        strip_top = False
+        if raw_parts:
+            all_parts = list(raw_parts.values())
+            tops = {parts[0] for parts in all_parts}
+            if (
+                len(tops) == 1
+                and all(len(parts) >= 2 for parts in all_parts)
+                and next(iter(tops)) == folder
+            ):
+                strip_top = True
+
         for entry in detail.files:
             if entry.pad:
                 self.paths.append(None)
+                self.final_paths.append(None)
                 continue
-            target = self.root.joinpath(*_safe_parts(entry.path))
+            parts = raw_parts[entry.index]
+            if strip_top:
+                parts = parts[1:]
+            final = self.root.joinpath(*parts)
             try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                resolved = target.resolve()
+                final.parent.mkdir(parents=True, exist_ok=True)
+                resolved = final.resolve()
                 resolved.relative_to(self._root_resolved)
             except ValueError as exc:
                 raise BtError(f"种子文件路径越界：{entry.path}") from exc
             except OSError as exc:
-                raise BtError(f"无法创建目录 {target.parent}：{exc}") from exc
-            if target.exists() and target.is_dir():
-                raise BtError(f"目标位置已存在同名目录，无法写入文件：{target}")
+                raise BtError(f"无法创建目录 {final.parent}：{exc}") from exc
+            if final.exists() and final.is_dir():
+                raise BtError(f"目标位置已存在同名目录，无法写入文件：{final}")
+            work = final.with_name(final.name + DOWNLOADING_SUFFIX)
+            if work.exists() and work.is_dir():
+                raise BtError(f"目标位置已存在同名目录，无法写入文件：{work}")
             try:
-                target.touch(exist_ok=True)
-                if target.stat().st_size != entry.size:
-                    with open(target, "r+b") as handle:
+                if not work.exists():
+                    if final.exists():
+                        # 上一次没下完（或旧版本留下的成品名文件）：先按未完成文件对待
+                        final.replace(work)
+                    else:
+                        work.touch()
+                if work.stat().st_size != entry.size:
+                    with open(work, "r+b") as handle:
                         handle.truncate(entry.size)
             except OSError as exc:
-                raise BtError(f"无法创建目标文件 {target}：{exc}") from exc
-            self.paths.append(target)
-        self._handles: dict[int, object] = {}
+                raise BtError(f"无法创建目标文件 {work}：{exc}") from exc
+            self.paths.append(work)
+            self.final_paths.append(final)
+            self._ranges[entry.index] = self._piece_range(entry)
+
+    def _piece_range(self, entry) -> range:
+        if entry.size <= 0:
+            return range(0)
+        piece_len = self.detail.piece_length
+        first = entry.offset // piece_len
+        last = (entry.offset + entry.size - 1) // piece_len
+        return range(first, last + 1)
+
+    def _promote(self, index: int) -> None:
+        """文件所有分片完成：关掉句柄并把 ``.downloading`` 改回正式文件名。"""
+        if index in self._done:
+            return
+        work = self.paths[index]
+        final = self.final_paths[index]
+        if work is None or final is None:
+            return
+        self._close_handle(index)
+        try:
+            if work.exists():
+                work.replace(final)
+            elif not final.exists():
+                raise BtError(f"下载文件不存在，无法完成：{final}")
+        except OSError as exc:
+            raise BtError(f"重命名下载文件失败 {final}：{exc}") from exc
+        self._done.add(index)
+
+    def promote_complete(self, have: set[int]) -> None:
+        """把分片已全部校验通过的文件去掉 ``.downloading`` 后缀。"""
+        for index, pieces in self._ranges.items():
+            if index in self._done:
+                continue
+            if all(piece in have for piece in pieces):
+                self._promote(index)
+
+    def promote_all(self) -> None:
+        """任务完成时兜底：把剩下还带后缀的文件都改成正式文件名。"""
+        for index in self._ranges:
+            self._promote(index)
+
+    def _close_handle(self, index: int) -> None:
+        handle = self._handles.pop(index, None)
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
 
     def _handle(self, index: int):
         handle = self._handles.get(index)
@@ -248,6 +342,8 @@ class _Storage:
             path = self.paths[index]
             if path is None:
                 raise BtError("填充文件没有磁盘句柄")
+            if index in self._done and self.final_paths[index] is not None:
+                path = self.final_paths[index]
             handle = open(path, "r+b")
             self._handles[index] = handle
         return handle
@@ -326,12 +422,8 @@ class _Storage:
         return self._read_at(offset, length)
 
     def close(self) -> None:
-        for handle in self._handles.values():
-            try:
-                handle.close()
-            except OSError:
-                pass
-        self._handles.clear()
+        for index in list(self._handles):
+            self._close_handle(index)
 
 
 # ------------------------------------------------------------------ Tracker
@@ -832,6 +924,12 @@ class BtDownloader:
         self._active.clear()
 
         if self._completed.is_set() and self._stop_kind is None:
+            try:
+                await asyncio.to_thread(self._storage.promote_all)
+            except (BtError, OSError) as exc:
+                await asyncio.to_thread(self._storage.close)
+                self._fail(str(exc))
+                return
             await asyncio.to_thread(self._storage.close)
             await asyncio.to_thread(self._clear_state)
             with self._lock:
@@ -901,6 +999,8 @@ class BtDownloader:
                 have.add(index)
         self._have = have
         self._downloaded = sum(self.detail.piece_size(i) for i in have)
+        # 上次暂停时已校验完成的文件（仍被临时改回 .downloading 做复核）恢复正式文件名
+        self._storage.promote_complete(have)
 
     def _save_state(self, force: bool = False) -> None:
         now = time.monotonic()
@@ -1268,10 +1368,13 @@ class BtDownloader:
     def _complete_piece(self, index: int, data: bytes) -> None:
         try:
             self._storage.write_piece(index, data)
+            self._have.add(index)
+            # 某个文件的分片已经齐了：立刻去掉 .downloading 后缀
+            self._storage.promote_complete(self._have)
         except (OSError, BtError) as exc:
+            self._have.discard(index)
             self._async_fail(f"写入文件失败：{exc}")
             return
-        self._have.add(index)
         self._downloaded += len(data)
         self._last_progress_at = time.monotonic()
         self._speed_samples.append((self._last_progress_at, self._downloaded))

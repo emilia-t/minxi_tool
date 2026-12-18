@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -137,6 +139,75 @@ class TestSearchAggregation(unittest.TestCase):
     def test_empty_query(self) -> None:
         reports = btsearch.search("  ", fetch=FakeFetch({}))
         self.assertTrue(all(r.error for r in reports))
+
+
+class TestSearchJob(unittest.TestCase):
+    def test_reports_arrive_as_each_source_finishes(self) -> None:
+        release = threading.Event()
+        fast_done = threading.Event()
+        reports: list[btsearch.SearchReport] = []
+
+        def fetch(url: str, **kwargs: object) -> bytes:
+            if "share.dmhy.org" in url:
+                release.wait(3)
+                return fixture("dmhy_rss.xml")
+            fast_done.set()
+            return fixture("nyaa_rss.xml")
+
+        def on_report(report: btsearch.SearchReport) -> None:
+            reports.append(report)
+
+        job = btsearch.SearchJob(
+            "frieren",
+            sources=["dmhy", "nyaa"],
+            limit=5,
+            fetch=fetch,
+            on_report=on_report,
+        )
+        job.start()
+        try:
+            self.assertTrue(fast_done.wait(2))
+            deadline = time.time() + 2
+            while not reports and time.time() < deadline:
+                time.sleep(0.01)
+            # 慢的 dmhy 还卡着，快的 nyaa 已经先回调了
+            self.assertEqual([item.provider for item in reports], ["nyaa"])
+            release.set()
+            deadline = time.time() + 2
+            while len(reports) < 2 and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertEqual({item.provider for item in reports}, {"dmhy", "nyaa"})
+        finally:
+            release.set()
+            job.join(2)
+
+    def test_cancel_drops_late_results(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        reports: list[btsearch.SearchReport] = []
+
+        def fetch(url: str, **kwargs: object) -> bytes:
+            started.set()
+            release.wait(3)
+            return fixture("dmhy_rss.xml")
+
+        job = btsearch.SearchJob(
+            "frieren",
+            sources=["dmhy"],
+            fetch=fetch,
+            on_report=reports.append,
+        )
+        job.start()
+        try:
+            self.assertTrue(started.wait(2))
+            job.cancel()
+            self.assertTrue(job.cancelled)
+            release.set()
+            job.join(2)
+            self.assertEqual(reports, [])
+        finally:
+            release.set()
+            job.join(2)
 
 
 class TestResolveAndFetchTorrent(unittest.TestCase):

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
 import unittest
 
-from minxi.gui.console import _quote_argv
+from minxi.cli.main import build_parser
+from minxi.gui.console import HELP_TEXT, _quote_argv
 
 
 class TestQuoteArgv(unittest.TestCase):
@@ -30,6 +32,34 @@ class TestQuoteArgv(unittest.TestCase):
 
     def test_empty_argument_survives(self) -> None:
         self.assertEqual(_quote_argv(["", "x"]), '"" x')
+
+
+class TestHelpText(unittest.TestCase):
+    def test_help_lists_every_cli_command(self) -> None:
+        parser = build_parser()
+        sub = next(
+            action
+            for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )
+        lines = [line.strip() for line in HELP_TEXT.splitlines()]
+        for command in sub.choices:
+            self.assertTrue(
+                any(line == command or line.startswith(command + " ") for line in lines),
+                f"HELP_TEXT 缺少命令：{command}",
+            )
+        # 动漫管理 / 番剧下载的子动作也要有示例
+        for verb in (
+            "scan",
+            "build",
+            "fetch-meta",
+            "bind-meta",
+            "unbind-meta",
+            "search",
+        ):
+            self.assertIn(f"library {verb}", HELP_TEXT)
+        for verb in ("search", "get", "add"):
+            self.assertIn(f"anime {verb}", HELP_TEXT)
 
 
 if __name__ == "__main__":

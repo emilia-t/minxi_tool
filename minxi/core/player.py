@@ -23,8 +23,18 @@ SUBTITLE_EXTS: tuple[str, ...] = (".ass", ".ssa", ".srt", ".vtt")
 
 # ASS 里 `0:00:01.23`（百分之一秒，位数不定）
 _ASS_TIME = re.compile(r"^\s*(\d+):(\d{2}):(\d{2})[.,](\d+)\s*$")
-# ASS 覆盖标签 {\an8} {\pos(...)} 等
-_ASS_TAG = re.compile(r"\{[^}]*\}")
+# ASS 覆盖标签 {...}；里面可能带 \p1 矢量绘图、\pos / \move 坐标
+_ASS_TAG = re.compile(r"\{([^}]*)\}")
+_ASS_DRAWING = re.compile(r"\\p(\d+)")
+_ASS_POS = re.compile(
+    r"\\(?:pos|move)\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)"
+)
+# 注音 / 振假名样式在纯文本叠层里没法排在汉字上方，单独成行只会像杂字
+_RUBY_STYLE = re.compile(
+    r"furigana|ruby|rubi|注音|假名|振り仮名|ふりがな", re.IGNORECASE
+)
+# 同一行卡拉 OK 逐字事件允许的 y 抖动（像素）
+_ROW_MERGE_TOLERANCE = 10.0
 # SRT / VTT 常见的内联标签 <i> <font ...> <c.xxx> 等
 _PLAIN_TAG = re.compile(r"<[^>]+>")
 _TOKEN_SPLIT = re.compile(r"[._\-\s]+")
@@ -40,11 +50,18 @@ _EXT_RANK = {".ass": 0, ".ssa": 1, ".srt": 2, ".vtt": 3}
 
 @dataclass(frozen=True)
 class SubtitleCue:
-    """一条字幕：毫秒时间轴 + 已去掉样式标签的纯文本。"""
+    """一条字幕：毫秒时间轴 + 已去掉样式标签的纯文本。
+
+    ASS 里带 ``\\pos`` / ``\\move`` 的歌词或字幕会额外记录 ``style`` / ``x`` /
+    ``row``（纵向坐标），叠加时把同一行的逐字事件按 x 拼回一行文字。
+    """
 
     start_ms: int
     end_ms: int
     text: str
+    style: str = ""
+    x: float | None = None
+    row: float | None = None
 
 
 @dataclass
@@ -94,12 +111,112 @@ class SubtitleTrack:
         if not active:
             return ""
         active.reverse()
-        # 同一时间点重叠的轨道（比如 ASS 的 OP 歌词 + 对白）按时间顺序叠在一起
-        seen: list[str] = []
-        for cue in active:
-            if cue.text and cue.text not in seen:
-                seen.append(cue.text)
-        return "\n".join(seen)
+        return _compose_active(active)
+
+
+def _compose_active(active: list[SubtitleCue]) -> str:
+    """把同一时刻生效的字幕排成几行。
+
+    - 普通字幕（无坐标）：按时间顺序每条一行，保持原有行为；
+    - 带 ``\\pos`` 的逐字歌词 / 分列字幕（如 B 站式 OP 特效字幕）：同一纵向位置的
+      碎片按 x 从左到右拼回一行，避免每个字各占一行；纵向按位置排序；
+    - 行与行之间先按最早开始时间排，同一时间再按纵向坐标（上 → 下）。
+    """
+    blocks: list[tuple[tuple[int, float], str]] = []
+    positioned: list[SubtitleCue] = []
+    for order, cue in enumerate(active):
+        text = (cue.text or "").strip()
+        if not text:
+            continue
+        if cue.row is None or cue.x is None:
+            # 无坐标字幕：保留每条一行；排序键先看开始时间，再看原始叠放顺序
+            blocks.append(((int(cue.start_ms), 1e6 + order), text))
+        else:
+            positioned.append(cue)
+
+    clusters: list[list[SubtitleCue]] = []
+    for cue in sorted(
+        positioned,
+        key=lambda item: (
+            item.row if item.row is not None else 0.0,
+            item.x if item.x is not None else 0.0,
+            item.start_ms,
+        ),
+    ):
+        row = cue.row if cue.row is not None else 0.0
+        if clusters:
+            last = clusters[-1]
+            last_row = sum((c.row if c.row is not None else 0.0) for c in last) / len(last)
+            if abs(row - last_row) <= _ROW_MERGE_TOLERANCE:
+                last.append(cue)
+                continue
+        clusters.append([cue])
+
+    for cluster in clusters:
+        cluster.sort(
+            key=lambda item: (
+                item.x if item.x is not None else 0.0,
+                item.start_ms,
+            )
+        )
+        single = len(cluster) == 1
+        pieces: list[str] = []
+        prev_text = ""
+        prev_x: float | None = None
+        for cue in cluster:
+            part = cue.text if single else cue.text.replace("\n", " ").strip()
+            part = part.strip()
+            if not part:
+                continue
+            x = cue.x if cue.x is not None else 0.0
+            # 同一行里不同图层重复写了同一个字（描边 / 阴影层）时不要叠成两遍
+            if prev_x is not None and part == prev_text and abs(x - prev_x) <= 8.0:
+                continue
+            pieces.append(part)
+            prev_text = part
+            prev_x = x
+        merged = "".join(pieces).strip()
+        if not merged:
+            continue
+        start = min(int(cue.start_ms) for cue in cluster)
+        avg_row = sum((c.row if c.row is not None else 0.0) for c in cluster) / len(cluster)
+        blocks.append(((start, avg_row), merged))
+
+    blocks.sort(key=lambda item: item[0])
+    seen: list[str] = []
+    for _key, text in blocks:
+        if text not in seen:
+            seen.append(text)
+    return "\n".join(seen)
+
+
+def _ass_position(raw: str) -> tuple[float | None, float | None]:
+    """取 ASS 事件第一个 ``\\pos(x,y)`` 或 ``\\move(x1,y1,...)`` 的坐标。"""
+    match = _ASS_POS.search(raw or "")
+    if not match:
+        return None, None
+    return float(match.group(1)), float(match.group(2))
+
+
+def _strip_ass_drawings(raw: str) -> str:
+    """去掉覆盖标签，并丢弃 ``\\p1`` 等矢量绘图段的坐标命令文字。
+
+    ASS 的标题特效 / 歌词底框会写 ``{\\p1}m 0 0 l 100 0 ...``，这些 m / l 坐标
+    不是字幕文字；带 ``\\p0`` 的部分切回普通文字后照常保留。
+    """
+    raw = raw or ""
+    pieces: list[str] = []
+    drawing = 0
+    pos = 0
+    for match in _ASS_TAG.finditer(raw):
+        if drawing == 0:
+            pieces.append(raw[pos : match.start()])
+        for mark in _ASS_DRAWING.finditer(match.group(1)):
+            drawing = int(mark.group(1))
+        pos = match.end()
+    if drawing == 0:
+        pieces.append(raw[pos:])
+    return "".join(pieces)
 
 
 def _ass_time_ms(value: str) -> int:
@@ -112,7 +229,7 @@ def _ass_time_ms(value: str) -> int:
 
 
 def _clean_ass_text(raw: str) -> str:
-    text = _ASS_TAG.sub("", raw or "")
+    text = _strip_ass_drawings(raw)
     text = text.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
     lines = [line.strip() for line in text.split("\n")]
     return "\n".join(line for line in lines if line).strip()
@@ -144,11 +261,25 @@ def load_track(path: Path | str) -> SubtitleTrack:
             for event in parsed.events:
                 if event.kind != "dialogue":
                     continue
+                style = str(event.values.get("Style") or "").strip()
+                if _RUBY_STYLE.search(style):
+                    continue
                 start_ms = _ass_time_ms(event.values.get("Start", ""))
                 end_ms = _ass_time_ms(event.values.get("End", ""))
                 text = _clean_ass_text(event.text)
-                if text and end_ms > start_ms:
-                    cues.append(SubtitleCue(start_ms, end_ms, text))
+                if not text or end_ms <= start_ms:
+                    continue
+                x, row = _ass_position(event.text)
+                cues.append(
+                    SubtitleCue(
+                        start_ms,
+                        end_ms,
+                        text,
+                        style=style,
+                        x=x,
+                        row=row,
+                    )
+                )
         else:
             parsed = SubtitleFile.parse(target)
             for cue in parsed.cues:

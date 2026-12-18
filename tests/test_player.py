@@ -78,6 +78,50 @@ Dialogue: 0,0:00:05.10,0:00:06.00,Default,,0,0,0,,第三句
         self.assertEqual(track.text_at(4100), "")
         self.assertEqual(track.text_at(5100), "第三句")
 
+    def test_ass_vector_drawings_are_not_shown_as_text(self) -> None:
+        path = self._write(
+            "effects.ass",
+            r"""[Script Info]
+Title: effects
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 1,0:00:01.00,0:00:03.00,opcn-box,,0,0,0,,{\an7\pos(112,643)\p1\fscx431}m 0 0 l 100 0 l 100 100 l 0 100{\p0}正常字幕
+Dialogue: 1,0:00:01.00,0:00:03.00,opcn-box,,0,0,0,,{\p1}m 0 0 l 100 0 l 100 100 l 0 100
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\clip(m 0 0 l 100 0 l 100 100 l 0 100)}真正的台词
+""",
+        )
+        track = player.load_track(path)
+        self.assertTrue(track.ok, track.error)
+        self.assertEqual([cue.text for cue in track.cues], ["正常字幕", "真正的台词"])
+        self.assertEqual(track.text_at(2000), "正常字幕\n真正的台词")
+
+    def test_ass_positioned_karaoke_chars_merge_into_lyric_rows(self) -> None:
+        path = self._write(
+            "karaoke.ass",
+            r"""[Script Info]
+Title: karaoke
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 2,0:00:01.00,0:00:04.00,opjp-furigana,,0,0,0,,{\an5\pos(310,651)}き
+Dialogue: 2,0:00:01.00,0:00:04.00,opjp,,0,0,0,,{\an5\pos(172,678)}キ
+Dialogue: 2,0:00:01.00,0:00:04.00,opjp,,0,0,0,,{\an5\pos(138,678)}ド
+Dialogue: 2,0:00:01.00,0:00:04.00,opjp,,0,0,0,,{\an5\pos(207,678)}ド
+Dialogue: 1,0:00:01.00,0:00:04.00,opcn,,0,0,0,,{\an5\pos(755,40)}鹿
+Dialogue: 1,0:00:01.00,0:00:04.00,opcn,,0,0,0,,{\an5\pos(721,40)}小
+Dialogue: 1,0:00:01.00,0:00:04.00,opcn,,0,0,0,,{\an5\pos(721,40)}小
+Dialogue: 1,0:00:01.00,0:00:04.00,opcn,,0,0,0,,{\an5\pos(790,40)}乱
+Dialogue: 1,0:00:01.00,0:00:04.00,opcn-box,,0,0,0,,{\an5\pos(721,44)\p1\fscx34\fscy40}m 0 0 l 100 0 l 100 100 l 0 100 l 0 0
+""",
+        )
+        track = player.load_track(path)
+        self.assertTrue(track.ok, track.error)
+        self.assertEqual(track.cue_count, 7)
+        self.assertTrue(all("m 0 0" not in cue.text for cue in track.cues))
+        # 同一行逐字按 x 拼回整句，纵向按 y 排序（上行中文、下行日文），注音样式跳过
+        self.assertEqual(track.text_at(2000), "小鹿乱\nドキド")
+
     def test_srt_and_vtt_tracks(self) -> None:
         srt = self._write(
             "ep.srt",

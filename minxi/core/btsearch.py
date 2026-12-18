@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import html
 import re
+import threading
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field, replace
-from typing import Callable
+from typing import Callable, Iterable
 
 from . import subsearch
 from .subsearch import SearchError, _decode, _plain, parse_dmhy_topic
@@ -492,6 +494,30 @@ _URLS: dict[str, str] = {
 # ------------------------------------------------------------------ 搜索
 
 
+def _search_one(
+    query: str,
+    key: str,
+    *,
+    limit: int = 20,
+    fetch=subsearch._http_get,
+) -> SearchReport:
+    """搜索单个来源。失败折成 ``SearchReport.error``，不抛给调用方。"""
+    url_template = _URLS.get(key)
+    parser = _PARSERS.get(key)
+    if url_template is None or parser is None:
+        return SearchReport(key, error="未知来源")
+    url = url_template.format(query=urllib.parse.quote(query))
+    try:
+        data = fetch(url, timeout=20)
+        return SearchReport(key, parser(data, max(1, limit)))
+    except SearchError as exc:
+        return SearchReport(key, error=str(exc))
+    except OSError as exc:
+        return SearchReport(key, error=f"网络错误：{exc}")
+    except Exception as exc:  # noqa: BLE001 - 单个站点的解析异常不拖垮整次搜索
+        return SearchReport(key, error=f"{type(exc).__name__}: {exc}")
+
+
 def search(
     query: str,
     *,
@@ -502,28 +528,79 @@ def search(
     """按来源分别搜索；任何一家失败只影响它自己的报告。"""
     text = (query or "").strip()
     chosen = tuple(sources) if sources else PROVIDER_KEYS
-    reports: list[SearchReport] = []
     if not text:
         return [SearchReport(key, error="关键词为空") for key in chosen]
-    encoded = urllib.parse.quote(text)
+    return [_search_one(text, key, limit=limit, fetch=fetch) for key in chosen]
 
-    for key in chosen:
-        url_template = _URLS.get(key)
-        parser = _PARSERS.get(key)
-        if url_template is None or parser is None:
-            reports.append(SearchReport(key, error="未知来源"))
-            continue
-        url = url_template.format(query=encoded)
-        try:
-            data = fetch(url, timeout=20)
-            reports.append(SearchReport(key, parser(data, max(1, limit))))
-        except SearchError as exc:
-            reports.append(SearchReport(key, error=str(exc)))
-        except OSError as exc:
-            reports.append(SearchReport(key, error=f"网络错误：{exc}"))
-        except Exception as exc:  # noqa: BLE001 - 单个站点的解析异常不拖垮整次搜索
-            reports.append(SearchReport(key, error=f"{type(exc).__name__}: {exc}"))
-    return reports
+
+class SearchJob:
+    """可取消的并发多站搜索任务（界面搜索用）。
+
+    每个来源各占一个后台线程，谁先返回谁先回调 ``on_report``（即按搜到的时间
+    先后到达），不用等最慢的一家；``cancel()`` 只是置取消标志，之后未返回的
+    来源结果会被丢弃，界面可以立刻开始下一次搜索。
+    """
+
+    def __init__(
+        self,
+        query: str,
+        *,
+        sources: Iterable[str] | None = None,
+        limit: int = 20,
+        fetch=subsearch._http_get,
+        on_report: Callable[[SearchReport], None] | None = None,
+    ) -> None:
+        self.query = (query or "").strip()
+        self.sources: tuple[str, ...] = tuple(sources) if sources else PROVIDER_KEYS
+        self.limit = max(1, int(limit))
+        self.fetch = fetch
+        self.on_report = on_report
+        self._cancel = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    def start(self) -> None:
+        for key in self.sources:
+            thread = threading.Thread(
+                target=self._run_one,
+                args=(key,),
+                name=f"mx-search-{key}",
+                daemon=True,
+            )
+            self._threads.append(thread)
+            thread.start()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def join(self, timeout: float | None = None) -> None:
+        """等所有来源线程结束（测试 / 收尾用；不等待也可以，线程是 daemon）。"""
+        if timeout is None:
+            for thread in self._threads:
+                thread.join()
+            return
+        deadline = time.monotonic() + max(0.0, timeout)
+        for thread in self._threads:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            thread.join(remaining)
+
+    def _run_one(self, key: str) -> None:
+        if self._cancel.is_set():
+            return
+        report = _search_one(self.query, key, limit=self.limit, fetch=self.fetch)
+        if self._cancel.is_set():
+            return
+        callback = self.on_report
+        if callback is not None:
+            try:
+                callback(report)
+            except Exception:  # noqa: BLE001 - 回调异常不影响其他来源
+                pass
 
 
 def resolve(release: Release, *, fetch=subsearch._http_get) -> Release:

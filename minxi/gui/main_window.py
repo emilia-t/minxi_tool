@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shlex
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -39,7 +40,7 @@ from .ainame_view import AiRenameView
 from .anime_view import AnimeView
 from .cleanup_view import CleanupView
 from .console import ConsoleWidget
-from .library_cards import WarehouseView
+from .library_cards import WarehouseView, display_title
 from .library_detail import WorkDetailPanel
 from .library_view import LibraryView
 from .player_view import PlayerView
@@ -60,7 +61,6 @@ TOOL_CRUMBS: dict[str, tuple[str, str]] = {
     "anime": ("06", "动漫番剧搜索下载"),
     "library": ("07", "动漫管理"),
     "warehouse": ("08", "动漫仓库"),
-    "player": ("09", "视频播放器"),
     "settings": ("", "设置"),
 }
 
@@ -105,12 +105,19 @@ class MainWindow(QMainWindow):
         self.anime_view.settings_requested.connect(self._open_settings)
         self.library_view = LibraryView(self.console, self.cfg, self)
         self.library_view.settings_requested.connect(self._open_settings)
+        # 离屏/正常运行都保持绝对路径；下面各页面要用文件路径做比较
         self.warehouse_view = WarehouseView(self.console, self.cfg, self)
         self.warehouse_view.open_in_library.connect(self._open_library_work)
-        self.player_view = PlayerView(self.console, self.cfg, self)
         self.settings_view = SettingsView(
             self.cfg, self.console, self, active_scale=self._active_scale
         )
+
+        # 顶部播放标签页：每个播放页都是一个独立的 PlayerView（可多开、常驻运行）
+        self._players: dict[str, PlayerView] = {}
+        self._player_seq = 0
+        self._active_player_id = ""
+        self._fullscreen_player_id = ""
+        self._was_maximized = False
 
         self.stack = QStackedWidget(self)
         self.stack.setMinimumWidth(self.CONTENT_MIN)
@@ -123,9 +130,20 @@ class MainWindow(QMainWindow):
             self.anime_view,
             self.library_view,
             self.warehouse_view,
-            self.player_view,
             self.settings_view,
         )
+        self._tool_pages: dict[str, QWidget] = {
+            "rename": self.rename_view,
+            "ainame": self.ainame_view,
+            "split": self.split_view,
+            "subcheck": self.subcheck_view,
+            "cleanup": self.cleanup_view,
+            "anime": self.anime_view,
+            "library": self.library_view,
+            "warehouse": self.warehouse_view,
+            "settings": self.settings_view,
+        }
+        self._last_tool_key = "rename"
         for page in self._views:
             self.stack.addWidget(page)
         self.stack.setCurrentWidget(self.rename_view)
@@ -135,6 +153,10 @@ class MainWindow(QMainWindow):
         self.rail.select_key("rename")
 
         self.topbar = TopBar(self)
+        # 播放标签点击切换播放页、× 关闭；右键可关闭其他
+        self.topbar.tabs.activated.connect(self._on_player_tab_activated)
+        self.topbar.tabs.close_requested.connect(self._close_player_tab)
+        self.topbar.tabs.close_others_requested.connect(self._close_other_players)
 
         # ---------------- 右侧终端坞 ----------------
         self.run_panel = RunPanel(self)
@@ -241,6 +263,10 @@ class MainWindow(QMainWindow):
         # ---------------- 快捷键与开场白 ----------------
         shortcut = QShortcut(QKeySequence("Ctrl+K"), self)
         shortcut.activated.connect(self.console.focus_input)
+        esc_shortcut = QShortcut(QKeySequence("Esc"), self)
+        esc_shortcut.activated.connect(self._exit_fullscreen_if_any)
+        f11_shortcut = QShortcut(QKeySequence("F11"), self)
+        f11_shortcut.activated.connect(self._toggle_active_fullscreen)
 
         self.console.write(f"mx_anime_tool {__version__} · 命令行与界面共用同一内核", "muted")
         if self._active_scale != config_mod.UI_SCALE_DEFAULT:
@@ -377,36 +403,22 @@ class MainWindow(QMainWindow):
             refresh = getattr(view, "refresh_theme", None)
             if callable(refresh):
                 refresh()
+        for player in self._players.values():
+            player.refresh_theme()
         self.update()
 
     # ------------------------------------------------------------------ 导航
 
     def _on_tool(self, key: str) -> None:
         spec = app.find(key)
-        pages = {
-            "rename": self.rename_view,
-            "ainame": self.ainame_view,
-            "split": self.split_view,
-            "subcheck": self.subcheck_view,
-            "cleanup": self.cleanup_view,
-            "anime": self.anime_view,
-            "library": self.library_view,
-            "warehouse": self.warehouse_view,
-            "player": self.player_view,
-            "settings": self.settings_view,
-        }
-        page = pages.get(key)
+        page = self._tool_pages.get(key)
         if page is None:
             return
         # 离开设置页时若有未保存的改动，先自动保存再切换
         if key != "settings" and self.stack.currentWidget() is self.settings_view:
             self.settings_view.autosave_on_leave()
-        # 离开播放器页时暂停播放，避免切到别的工具后声音还在背后响
-        if (
-            key != "player"
-            and self.stack.currentWidget() is getattr(self, "player_view", None)
-        ):
-            self.player_view.pause_playback()
+        if self._fullscreen_player_id:
+            self._exit_player_fullscreen()
         # 切页时立即收起作品详情抽屉（不播动效）；回到仓库页后单击卡片可再次滑入
         panel = getattr(self, "detail_panel", None)
         if panel is not None:
@@ -419,6 +431,9 @@ class MainWindow(QMainWindow):
             self.warehouse_view.refresh_settings()
         elif key == "settings":
             self.settings_view.reload()
+        self._last_tool_key = key
+        self._active_player_id = ""
+        self.topbar.tabs.set_active(None)
         self.stack.setCurrentWidget(page)
         self.rail.select_key(key)
 
@@ -442,7 +457,7 @@ class MainWindow(QMainWindow):
         self.library_view.focus_work(work_id)
 
     def _play_warehouse_work(self, work_id: str) -> None:
-        """详情页「立即播放」：切到内置播放器并打开这部作品的正片。"""
+        """详情页「立即播放」：新建一个播放标签页并打开这部作品的正片。"""
         work = self.warehouse_view.work(work_id)
         if work is None:
             self.console.write("播放失败：作品不在当前索引里。", "warn")
@@ -451,8 +466,204 @@ class MainWindow(QMainWindow):
         if target is None:
             self.console.write("这部作品下没有可播放的视频文件。", "warn")
             return
-        self._on_tool("player")
-        self.player_view.open_video(target)
+        self._open_playback_tab(work, target)
+
+    # ------------------------------------------------------------------ 播放标签页
+
+    def _open_playback_tab(self, work: dict, target: Path) -> None:
+        """从仓库点播放：新建独立 PlayerView 并在顶栏添加标签。"""
+        if self._fullscreen_player_id:
+            self._exit_player_fullscreen()
+        work_title = display_title(work) or target.stem
+        episodes = library_mod.work_episodes(work)
+        target_key = os.path.normcase(str(target))
+        if not any(
+            os.path.normcase(str(item.get("path") or "")) == target_key
+            for item in episodes
+        ):
+            episodes.insert(
+                0, {"path": str(target), "label": "正片", "name": target.name}
+            )
+        if not episodes:
+            self.console.write("这部作品下没有可播放的视频文件。", "warn")
+            return
+
+        self._player_seq += 1
+        player_id = f"player-{self._player_seq}"
+        view = PlayerView(self.console, self.cfg, self)
+        self._players[player_id] = view
+        self.stack.addWidget(view)
+        view.playback_state_changed.connect(
+            lambda state, pid=player_id: self._on_player_state_changed(pid, state)
+        )
+        view.tab_title_changed.connect(
+            lambda title, tip, pid=player_id: self._on_player_tab_title(pid, title, tip)
+        )
+        view.fullscreen_requested.connect(
+            lambda on, pid=player_id: self._on_player_fullscreen_requested(pid, on)
+        )
+
+        start_item = next(
+            (
+                item
+                for item in episodes
+                if os.path.normcase(str(item.get("path") or "")) == target_key
+            ),
+            episodes[0],
+        )
+        label = str(start_item.get("label") or "").strip()
+        tab_title = (
+            f"{work_title} · {label}"
+            if label and label not in ("当前视频", "正片")
+            else work_title
+        )
+        self.topbar.tabs.add_tab(
+            player_id,
+            tab_title,
+            tooltip=f"{tab_title}\n{target}\n点击切换 / 点 × 关闭",
+            state="loading",
+        )
+        self._activate_player(player_id)
+        if not view.open_playlist(work_title, episodes, target):
+            self.console.write("播放失败：无法打开视频。", "error")
+
+    def _activate_player(self, player_id: str) -> None:
+        view = self._players.get(player_id)
+        if view is None:
+            return
+        panel = getattr(self, "detail_panel", None)
+        if panel is not None:
+            panel.snap_hide()
+        self.stack.setCurrentWidget(view)
+        self._active_player_id = player_id
+        self.topbar.tabs.set_active(player_id)
+        self.rail.select_key("")
+        self.topbar.set_crumb("", "视频播放")
+        self.run_panel.set_overview(view._tab_title or "视频播放")
+        view.raise_()
+
+    def _on_player_tab_activated(self, player_id: str) -> None:
+        if player_id in self._players:
+            self._activate_player(player_id)
+
+    def _close_player_tab(
+        self, player_id: str, *, return_to_tool: bool = True, fallback_id: str = ""
+    ) -> None:
+        view = self._players.pop(player_id, None)
+        if view is None:
+            return
+        ids_before = self.topbar.tabs.tab_ids()
+        try:
+            index = ids_before.index(player_id)
+        except ValueError:
+            index = max(0, len(ids_before) - 1)
+        was_active = self._active_player_id == player_id
+        if self._fullscreen_player_id == player_id:
+            self._exit_player_fullscreen()
+        self.topbar.tabs.remove_tab(player_id)
+        self.stack.removeWidget(view)
+        try:
+            view.shutdown()
+        except Exception:  # noqa: BLE001 - 关页时别被播放器卡住
+            pass
+        view.deleteLater()
+        remaining = self.topbar.tabs.tab_ids()
+        if was_active:
+            target = ""
+            if fallback_id and fallback_id in remaining:
+                target = fallback_id
+            elif remaining and return_to_tool:
+                target = remaining[min(index, len(remaining) - 1)]
+            if target:
+                self._activate_player(target)
+            else:
+                self._active_player_id = ""
+                self.topbar.tabs.set_active(None)
+                if return_to_tool:
+                    key = (
+                        self._last_tool_key
+                        if self._last_tool_key in self._tool_pages
+                        else "rename"
+                    )
+                    self._on_tool(key)
+
+    def _close_other_players(self, keep_id: str) -> None:
+        if keep_id not in self._players:
+            return
+        for other in list(self.topbar.tabs.tab_ids()):
+            if other != keep_id:
+                self._close_player_tab(other, fallback_id=keep_id)
+
+    def _on_player_state_changed(self, player_id: str, state: str) -> None:
+        self.topbar.tabs.update_tab(player_id, state=state)
+
+    def _on_player_tab_title(self, player_id: str, title: str, tooltip: str) -> None:
+        self.topbar.tabs.update_tab(player_id, title=title, tooltip=tooltip)
+        if self._active_player_id == player_id:
+            self.run_panel.set_overview(title or "视频播放")
+
+    # ------------------------------------------------------------------ 全屏播放
+
+    def _on_player_fullscreen_requested(self, player_id: str, active: bool) -> None:
+        if active:
+            if player_id not in self._players:
+                return
+            if self._active_player_id != player_id:
+                self._activate_player(player_id)
+            if self._fullscreen_player_id == player_id:
+                return
+            if self._fullscreen_player_id:
+                self._exit_player_fullscreen()
+            self._enter_player_fullscreen(player_id)
+        else:
+            if self._fullscreen_player_id == player_id:
+                self._exit_player_fullscreen()
+            else:
+                view = self._players.get(player_id)
+                if view is not None:
+                    view.set_fullscreen_ui(False)
+
+    def _enter_player_fullscreen(self, player_id: str) -> None:
+        view = self._players.get(player_id)
+        if view is None:
+            return
+        self._fullscreen_player_id = player_id
+        self._was_maximized = self.isMaximized()
+        self.topbar.hide()
+        self.rail.hide()
+        self.dock.hide()
+        view.set_fullscreen_ui(True)
+        self.showFullScreen()
+
+    def _exit_player_fullscreen(self) -> None:
+        player_id = self._fullscreen_player_id
+        if not player_id:
+            return
+        self._fullscreen_player_id = ""
+        view = self._players.get(player_id)
+        if view is not None:
+            view.set_fullscreen_ui(False)
+        self.topbar.show()
+        self.rail.show()
+        self.dock.show()
+        if self._was_maximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self._apply_dock_width(self._dock_width)
+
+    def _exit_fullscreen_if_any(self) -> None:
+        if self._fullscreen_player_id:
+            self._exit_player_fullscreen()
+
+    def _toggle_active_fullscreen(self) -> None:
+        if self._fullscreen_player_id:
+            self._exit_player_fullscreen()
+            return
+        view = self._players.get(self._active_player_id)
+        if view is not None and self._active_player_id:
+            view.set_fullscreen_ui(True)
+            self._enter_player_fullscreen(self._active_player_id)
 
     def _search_warehouse_subtitles(self, work_id: str) -> None:
         """详情页「搜索字幕」：按 MKV剧集字幕检查 的分组与在线搜索流程补齐字幕。"""
@@ -550,10 +761,11 @@ class MainWindow(QMainWindow):
             self.anime_view.shutdown()
         except Exception:  # noqa: BLE001 - 退出时别因为下载线程卡住关窗
             pass
-        try:
-            self.player_view.shutdown()
-        except Exception:  # noqa: BLE001 - 退出时别被播放器卡住关窗
-            pass
+        for player in list(self._players.values()):
+            try:
+                player.shutdown()
+            except Exception:  # noqa: BLE001 - 退出时别被播放器卡住关窗
+                pass
         try:
             self.cfg.save()
         except OSError:
